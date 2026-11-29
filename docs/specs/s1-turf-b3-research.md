@@ -49,3 +49,46 @@ PYTHONDONTWRITEBYTECODE=1 python tools/turf-spectrum.test.py
 ```
 
 新增 JS 診斷測試 6/6、Python 3/3 pass；歷史 GL score 數值逐項相同，新增 exact pixel diff。舊 capture gate 不變，拒絕樣本現在保存獨立 PNG、JSON、reason、不計 matched，仍 exit1。需 numpy/Pillow 為獨立研究工具，不變更 CI dependency。未經真機觀察不可聲稱實際 FPS/熱機/正式畫質通過；目前候選仍 draft，並進行消融與雙後端運行驗證。
+
+### 坡地實景消融與否決
+
+GL 640×360 共 8 張全部通過嚴格捕捉；B2 A/A exact 100%，與舊 B2 exact 100%。WebGPU 同條件 B2/全開/load 共3張通過，額外同build A/A 另起瀏覽器成功；GL runtime d2e04fc（後續只修非本次模式的 telemetry 與工具），GPU served runtime 8a21a99，與遠端 405b8cec 生產碼一致。以下相對 B2 的百分比變化（screen ROI 不是物理距離）：
+
+| GL 指標 | AO 1 | Ribbon 2 | RGB 4 | 全開 7 |
+|---|---:|---:|---:|---:|
+| 最大相鄰 logY/亮度階躍 | +0.030% | +0.032% | 0% | −0.110% |
+| 近屏 Y | −0.004% | −0.372% | 0% | −0.372% |
+| 近屏高通 RMS | −0.010% | +0.045% | 0% | +0.035% |
+| 中屏方向自相關尖峰 | +0.132% | +1.656% | +0.180% | +1.338% |
+| 遠屏16–64px低頻RMS | +0.713% | +0.077% | −0.095% | +0.730% |
+| 遠屏6–16px方向最大／均值 | +0.157% | −0.015% | −0.108% | +0.006% |
+| 地距去趨勢16–64px低頻RMS | +0.107% | +0.957% | −0.002% | +1.165% |
+
+GL A/A、各mask與 direct-load 都有 full48089冠/9,521,622tris、folded26176冠/2,355,840tris、ribbon30837cells/123,348tris，native aggregate74265冠/11,877,462tris 完全一致。有效中心射線1.8–2.6m Y/HP 各100%，其他箱Y變≤1.56%、HP≤.79%；10–13m僅58px，>13m無有效中心樣本，不能以此全面否定遠距RGB。
+
+GPU B3 mask7 vs B2：階躍+0.880%、近Y=100%、HP+0.035%、中屏方向+1.028%；遠屏16–64px RMS+0.714%、6–16px方向−0.825%、地距去趨勢低頻RMS+1.191%。兩後端目視暗環／斜紋仍在，沒有達到畫質GO條件。保留 B2 為實際對照與候選，不將 stage2 升正式預設，各mask留研究；本場bit4遠低頻改善微小，不能用離線−48%當成實景效果。GPU counts 未開 readback，不聲稱完整族群測得。
+
+### 整數地址 directLoad 獨立結果
+
+B2+load 的 GL slope 640×360 RGBA 全230400像素與B2完全同。GPU 同場 A/A 15差像素 (max delta18，RGBA MAE .000185546875)，A/B 16差像素 (max18，MAE .000199652778)，第二 B2/B 僅7差 (max14，MAE .000105251736)，與既有非確定性同一量級，**不是 GPU bit-exact 保證**。遠頻譜完全一致。前一輪舊 B2 與本輪新 B2 的 GPU 也有13像素差。
+
+同build 480×270 靜態提交原碼審核，GL --load-only --sources exit0/pass（18/18 unique shaders，人口與 draw/triangles 相同；草總 submitted 12,033,908tris）；GPU --load-only --sources --static-only exit0/static-only-pass（22/22 shaders，不做 GPU population verdict）。實際兩後端：
+
+| shader | 紋理 callsites before→after | 地址矩陣 expressions before→after |
+|---|---:|---:|
+| native vertex (full/folded 各) | 9→9 | 8→0 |
+| native fragment (full/folded 各) | 15→15 | 0→0 |
+| ribbon vertex | 3→3 | 3→0 |
+| ribbon fragment | 16→16 | 0→0 |
+| terrain vertex | 2→2 | 2→2 |
+| terrain fragment | 40→40 | 2→2 |
+
+配對無 unmatched、異常或新增取樣；terrain raw source hash 不變，native/ribbon fragment canonical executable bodies 相同；只驗靜態 callsites 而非 GPU 實際執行次數、頻寬、編譯器 CSE 或 fps。母模 bytes 及資料格式不動。建議下一步真機以 B2＋獨立 load 試驗對照，仍 opt-in、不宣稱 60 FPS 或熱機通過。
+
+### 真遠距補拍與原 seam 失敗證據
+
+GL lowland standing 640×360、B2/bit4 兩張 capture exit0。地距射線合法 2.224–29.996m、206121px，中央15–20/20–25/25–30m箱 3036/1557/1094 像素。RGB單因子相對 B2 遠屏16–64px RMS −10.98%、6–16px RMS −15.20%／方向峰−19.13%／峰值功率−23.82%、2–6px RMS −8.72%／方向−14.51%；16–64px方向反增3.345%／峰值功率+10.98%。中屏方向−5.026%、最大階躍與近Y/HP一致；2.2–6m 幾乎像素不變。6–13m HP −.5至−2.49%，13–15m HP −13.93%，15–30m HP −24.08至−38.86%、Y最多+1.13%。因遠高頻亦下降，不能把 blur 當自然度通過。這是真遠距值得繼續單獨試驗的 bit4，尚未升預設。
+
+GL seam raised 640×360 B2/7 皆拒收、continue-on-reject 保留兩組 rejected PNG/JSON，manifest.captures=0、rejected=2、第2組完成後仍 exit1。原門檻 stdDev≥4 且 quantized colors≥12 不變；實際 B2 stdDev6.45568/colors10、B3 stdDev6.49194/colors10，problems[] 無shader報錯。目視 B2 拒收 PNG 不是黑屏或空白：呈現草色且有明顯條紋，故現有拒收原因是畫面低色彩多樣性而非已知 renderer crash。依然不可計通過，未確認此場看似條紋究竟由哪層造成；不得為了通過降低門檻。
+
+正式 CI：runtime 405b8cec [run 46282036168](https://github.com/waydefu/world-unbound/actions/runs/46282036168) 的 app-checks（lint、typecheck、unit、build、static audit）已由可信 Actions 標為 success，policy/base/m0/dependency Jobs 亦 success；視覺稽核及 final gate 需以該 run 最終狀態確認。此文件後續提交只補研究證據，不改 runtime。AI文字不構成 CI 或人審證明；草稿未合併，未執行完整各pose/weather/time/walk、真機 MSAA或POCO暖機/10min profiling。回退改回 `turfContinuity=1` 且移除 `turfLoad`。
