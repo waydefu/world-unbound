@@ -1,11 +1,13 @@
 import type { DataTexture, Node } from 'three/webgpu';
-import { floor, ivec2, normalize, texture, vec3 } from 'three/tsl';
+import { floor, ivec2, normalize, texture, textureLoad, vec3 } from 'three/tsl';
 import { WORLD_MIN } from '../world/constants';
 import { HEIGHT_DIM } from '../world/terrainTextures';
 
 /** The same split along the diagonal as heightField.interpolateCell, plus exact triangle normal. */
-export function terrainHeightNode(height: DataTexture) {
-  const ground = texture(height);
+export function terrainHeightNode(height: DataTexture, directLoad = false) {
+  // Height texels are untransformed, integer lattice points. Supply an explicit
+  // UV to the shared base so .load() clones do not emit an identity mat3.
+  const ground = directLoad ? textureLoad(height, ivec2(0)) : texture(height);
   const at = (x: Node<'float'>, z: Node<'float'>) =>
     ground.load(ivec2(x.clamp(0, HEIGHT_DIM - 1).toInt(), z.clamp(0, HEIGHT_DIM - 1).toInt())).r;
   const sample = (xz: Node<'vec2'>) => {

@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
+import { assertModeExperiment, experimentFromUrl, experimentTelemetry, stageTwoModes } from './turf-experiment.mjs';
 
 const [dir = 'out/turf', backend = 'webgl2', ...sites] = process.argv.slice(2);
 const origin = process.env.WU_BASE ?? 'http://127.0.0.1:4174/world-unbound/';
@@ -100,6 +101,7 @@ async function captureStageOne(browser) {
   modes['current-trim'] = { ...modes['current-depth'], turfRibbon: 'trim' };
   modes['continuity-depth'] = { ...modes['current-depth'], turfContinuity: '1' };
   modes['continuity-trim'] = { ...modes['current-trim'], turfContinuity: '1' };
+  Object.assign(modes, stageTwoModes(modes['current-depth'], modes['current-trim']));
   const requestedModes = process.env.WU_TURF_VARIANTS?.split(',') ?? defaultModes;
   assert(requestedModes.every(mode => Object.hasOwn(modes, mode)), 'Unknown Stage 1 comparison mode');
   assert.equal(new Set(requestedModes).size, requestedModes.length, 'Duplicate Stage 1 comparison mode');
@@ -118,7 +120,7 @@ async function captureStageOne(browser) {
   const fixed = { backend, q: 'med', cam: '6', hud: '0', day: '6', hour: '13', wx: 'clear', exposure: '1.428', scale: '1' };
   const manifest = {
     viewport: { width, height }, settings: fixed, chromium: browser.version(),
-    inputRevision: process.env.WU_CAPTURE_REVISION ?? null, captures: [], omitted: [],
+    inputRevision: process.env.WU_CAPTURE_REVISION ?? null, captures: [], omitted: [], rejected: [],
   };
   const saveManifest = () => writeFile(join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   await saveManifest();
@@ -138,7 +140,7 @@ async function captureStageOne(browser) {
         });
         const name = [mode, site, sample.motion ? 'walk' : sample.view, sample.elapsedMs, backend].join('-');
         const omit = async reason => {
-          manifest.omitted.push({ name, url: url.href, reason });
+          manifest.omitted.push({ mode, name, url: url.href, reason });
           await saveManifest();
           console.log(`omit ${name}: ${reason}`);
         };
@@ -152,8 +154,10 @@ async function captureStageOne(browser) {
         page.on('console', message => { if (message.type() === 'error') problems.push(message.text()); });
         page.on('requestfailed', request => problems.push(`Request failed: ${request.url()}`));
         page.on('response', response => { if (response.status() >= 400) problems.push(`HTTP ${response.status()}: ${response.url()}`); });
+        let snapshot;
         try {
-          const { png, report, frameStats } = await captureStageFrame(page, url);
+          snapshot = await captureStageFrame(page, url);
+          const { png, report, frameStats } = snapshot;
           if (mode === 'pr48' && (!report?.camera.pose || report.params.captureMs !== sample.elapsedMs)) {
             priorLacksCapture = true;
             await omit('The #48 origin lacks matching fixed-time capture telemetry');
@@ -197,10 +201,9 @@ async function captureStageOne(browser) {
             }
             if (modes[mode].turfFrame) assert.equal(report.params.turfFrame, modes[mode].turfFrame, name);
           }
-          const requestedContinuity = modes[mode].turfContinuity === '1';
-          const effectiveContinuity = turf?.trial?.continuity === true;
-          if (requestedContinuity) assert.equal(report.params.turfContinuity, true, name + ': continuity not requested in app');
-          assert.equal(effectiveContinuity, requestedContinuity, name + ': continuity not effective as requested');
+          const requested = experimentFromUrl(url);
+          assertModeExperiment(mode, requested);
+          const experiment = experimentTelemetry(report, requested);
           const { day, hour, weather, sunAltitudeDeg, moonIllumination, exposure, windDirDeg, windSpeedMs } = report.environment;
           const conditions = {
             pose, backend, day, hour, weather, sunAltitudeDeg, moonIllumination, exposure, windDirDeg, windSpeedMs,
@@ -226,9 +229,22 @@ async function captureStageOne(browser) {
           await writeFile(join(dir, telemetry), JSON.stringify(report, null, 2) + '\n');
 
           manifest.captures.push({ mode, site, ...sample, url: url.href, image, telemetry, ...conditions, frameStats, referencePatchContainsEye,
-            requestedRibbon: report.params.turfRibbon ?? null, actualRibbon: turf?.ribbonLod?.mode ?? null, requestedContinuity, effectiveContinuity });
+            requestedRibbon: report.params.turfRibbon ?? null, actualRibbon: turf?.ribbonLod?.mode ?? null, ...experiment });
           await saveManifest();
           console.log(`ok ${name}`);
+        } catch (error) {
+          // Preserve diagnostic evidence, not successful captures. Never let a rejected
+          // frame enter the scoreable capture array or hide the non-zero exit.
+          const image = snapshot?.png ? name + '.rejected.png' : null;
+          const telemetry = snapshot?.report ? name + '.rejected.json' : null;
+          if (image) await writeFile(join(dir, image), Buffer.from(snapshot.png.split(',')[1], 'base64'));
+          if (telemetry) await writeFile(join(dir, telemetry), JSON.stringify(snapshot.report, null, 2) + '\n');
+          manifest.rejected.push({ mode, name, url: url.href, image, telemetry, frameStats: snapshot?.frameStats ?? null,
+            reason: error.message, problems });
+          await saveManifest();
+          console.error(`reject ${name}: ${error.message}`);
+          if (process.env.WU_TURF_CONTINUE_ON_REJECT !== '1') throw error;
+          process.exitCode = 1;
         } finally {
           await page.close();
         }

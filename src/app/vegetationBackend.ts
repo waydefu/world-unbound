@@ -59,6 +59,7 @@ export interface VegetationOptions {
   readonly turfBench: TurfBenchmark | null;
   readonly turfLod: 20 | 30 | null;
   readonly turfTrial: TurfTrial | null;
+  readonly turfLoad: boolean;
   readonly turfOff: TurfDrawOff | null;
   readonly turfCull: boolean;
   readonly turfRibbon: TurfRibbonTrial | null;
@@ -153,7 +154,7 @@ export class VegetationBackend {
       const meshOptions = {
         master: master.textures, height: terrain.gpu.height, water: terrain.soil.textures.water,
         wind: terrain.carpetMotion, shadows: this.options.shadows && tier.name !== 'low',
-        surfaceFrame: this.options.surfaceFrame, ribbonHandoff: this.options.turfLod !== null,
+        surfaceFrame: this.options.surfaceFrame, ribbonHandoff: this.options.turfLod !== null, directLoad: this.options.turfLoad,
       };
       const trial = this.options.turfTrial;
       this.worldTurf = new WorldTurf(terrain.root, terrain.data, meshOptions,
@@ -171,7 +172,8 @@ export class VegetationBackend {
       uploads.add(performance.now(), master.bytes);
       if (this.options.turfLod !== null) {
         const lod = await TurfRibbonLod.load(terrain.gpu.height, terrain.data, this.options.turfLod, this.worldTurf,
-          terrain.carpetMotion, this.options.shadows, trial === 'canopy', this.options.turfRibbon, terrain.continuityReach !== undefined);
+          terrain.carpetMotion, this.options.shadows, trial === 'canopy', this.options.turfRibbon, terrain.continuityReach !== undefined,
+          this.options.surfaceFrame && (terrain.continuityMask & 2) !== 0, this.options.turfLoad);
         lod.mesh.visible = this.options.turfOff !== 'ribbon';
         terrain.root.add(lod.mesh);
         this.turfRibbonLod = lod;
@@ -273,8 +275,17 @@ export class VegetationBackend {
     if (native && state.worldTurf && folded && this.options.turfTrial) {
       const detail = native.detailReach.value;
       state.worldTurf = combineWorldTurfMetrics(state.worldTurf, folded.metrics(), this.options.turfTrial, detail.x, detail.y, folded.crownDivisor);
-      if (state.worldTurf.trial && this.options.terrain instanceof CdlodBackend && this.options.terrain.continuityReach) {
-        state.worldTurf.trial.continuity = true;
+      const trial = state.worldTurf.trial;
+      if (trial) {
+        const terrain = this.options.terrain;
+        if (terrain instanceof CdlodBackend && terrain.continuityReach && terrain.continuityStage !== 0) {
+          trial.continuity = true;
+          trial.continuityStage = terrain.continuityStage;
+          if (terrain.continuityStage === 2) trial.continuityMask = terrain.continuityMask;
+          if (this.options.surfaceFrame && (terrain.continuityMask & 2) !== 0
+            && this.turfRibbonLod?.mesh.visible && this.options.turfRibbon !== 'solid') trial.localIncidence = true;
+        }
+        if (this.options.turfLoad) trial.directLoad = true;
       }
     }
     if (state.worldTurf) state.worldTurf.ribbonLod = this.turfRibbonLod?.metrics() ?? null;

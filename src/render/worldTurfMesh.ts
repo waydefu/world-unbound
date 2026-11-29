@@ -3,7 +3,7 @@ import {
   type Node, type UniformNode, type Vector3,
 } from 'three/webgpu';
 import {
-  abs, dot, float, floor, Fn, ivec2, length, mix, normalize, positionWorld, pow, saturate, sign, smoothstep, texture,
+  abs, dot, float, floor, Fn, ivec2, length, mix, normalize, positionWorld, pow, saturate, sign, smoothstep, texture, textureLoad,
   transformNormalToView, uint, varyingProperty, vec3, vertexIndex,
 } from 'three/tsl';
 import { WORLD_MAX, WORLD_MIN } from '../world/constants';
@@ -47,6 +47,7 @@ export interface TurfMeshOptions {
   ribbonHandoff?: boolean;
   proxyLeaf?: boolean;
   surfaceFrame?: boolean;
+  directLoad?: boolean;
 }
 
 /** Shortest rotation from +Y to the upward terrain normal; lengths and the leaf fold are preserved. */
@@ -73,8 +74,11 @@ export function worldTurfMesh(geometry: InstancedBufferGeometry, root: Node<'vec
   const terrainNormal = varyingProperty('vec3', 'worldTurfTerrainNormal');
   const canopyBlend = ribbonHandoff ? varyingProperty('float', 'worldTurfCanopyBlend') : null;
   const shadingBlend = ribbonHandoff ? varyingProperty('float', 'worldTurfShadingBlend') : null;
-  const tables = master.map(tex => texture(tex));
-  const terrainY = terrainHeightNode(height);
+  // The authored atlas uses integer texel coordinates and no texture transform.
+  // An explicit base UV suppresses identity mat3 transforms in three r187
+  // while keeping each texture's shared reference and backend Y-flip handling.
+  const tables = master.map(tex => options.directLoad ? textureLoad(tex, ivec2(0)) : texture(tex));
+  const terrainY = terrainHeightNode(height, options.directLoad);
   // Both the authored crown/leaf indices and atlas coordinates are integers.
   const address = (i: Node<'uint'>) => ivec2(i.mod(uint(MASTER_WIDTH)).toInt(), i.div(uint(MASTER_WIDTH)).toInt());
   material.positionNode = Fn(() => {

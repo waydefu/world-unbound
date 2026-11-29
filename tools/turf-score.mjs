@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { chromium } from 'playwright';
+import { assertModeExperiment, assertManifestExperiment, experimentFromUrl, experimentTelemetry } from './turf-experiment.mjs';
 
 const [dir, baseMode, testMode, ...extra] = process.argv.slice(2);
 if (!dir || !baseMode || !testMode || baseMode === testMode || extra.length) {
@@ -21,13 +22,15 @@ function byMode(mode) {
   const entries = captures.filter(c => c.mode === mode);
   const index = new Map(entries.map(c => [key(c), c]));
   assert.equal(index.size, entries.length, `Duplicate capture for ${mode}`);
-  assert(index.size > 0, `No captures for ${mode}`);
   return index;
 }
 const base = byMode(baseMode);
 const test = byMode(testMode);
 const pairs = [];
 const rejected = [];
+for (const [mode, entries] of [[baseMode, base], [testMode, test]]) {
+  if (!entries.size) rejected.push({ mode, reason: `No accepted captures for ${mode}` });
+}
 
 function fixedFile(name) {
   assert(typeof name === 'string' && basename(name) === name && name !== '.' && name !== '..', 'Invalid capture file name');
@@ -53,15 +56,10 @@ async function captureInfo(c) {
   assert(c.actualRibbon, 'Missing actual ribbon mode');
   assert(c.frameStats?.stdDev >= 4 && c.frameStats?.colours >= 12, 'Missing/blank capture frame stats');
   assert.equal(r.params.turfRibbon, c.requestedRibbon, 'Requested ribbon mode mismatch');
-  const effective = turf.trial.continuity === true;
-  const requested = new URL(c.url).searchParams.get('turfContinuity') === '1';
-  if (c.mode.startsWith('continuity-')) assert(requested, 'Continuity variant missing requested flag');
-  if (c.mode.startsWith('current-')) assert(!requested, 'Baseline unexpectedly requests continuity');
-  assert.equal(r.params.turfContinuity === true, requested, 'Continuity parameter mismatch');
-  assert.equal(effective, requested, 'Continuity not effective as requested');
-  // Older stage1 manifests have no continuity flag (legacy false only).
-  assert.equal(c.requestedContinuity ?? false, requested, 'Manifest requested continuity mismatch');
-  assert.equal(c.effectiveContinuity ?? false, effective, 'Manifest effective continuity mismatch');
+  const requested = experimentFromUrl(c.url);
+  assertModeExperiment(c.mode, requested);
+  const experiment = experimentTelemetry(r, requested);
+  assertManifestExperiment(c, experiment);
   const pose = r.camera.pose;
   assert(pose?.eye && pose.direction && [...Object.values(pose.eye), ...Object.values(pose.direction), pose.fovDeg, pose.nearM, pose.aspect].every(Number.isFinite), 'Missing/invalid pose');
   assert.deepEqual(pose, c.pose, 'Manifest pose mismatch');
@@ -76,9 +74,10 @@ async function captureInfo(c) {
     environment[name] = value;
   }
   // Params differ only in explicitly selected experiment and requested depth/trim; actual mode must still match.
-  const { turfContinuity: _continuity, turfRibbon: _requestedRibbon, ...params } = r.params;
+  const { turfContinuity: _continuity, turfContinuityStage: _stage, turfContinuityMask: _mask,
+    turfLoad: _load, turfRibbon: _requestedRibbon, ...params } = r.params;
   return {
-    effective, buffer,
+    effective: experiment.effectiveContinuity, experiment, buffer,
     conditions: { params, pose, buffer, environment, terrainVersion: r.terrainVersion,
       quality: r.quality.tier, backend: r.backend.active, devicePixelRatio: r.viewport.devicePixelRatio,
       actualRibbon: turf.ribbonLod.mode, rangeM: turf.ribbonLod.rangeM,
@@ -101,9 +100,10 @@ for (const id of new Set([...base.keys(), ...test.keys()])) {
 }
 
 // Report any explicitly omitted captures in either selected mode, even if both are absent.
-for (const omission of manifest.omitted ?? []) {
-  if ([baseMode, testMode].some(mode => omission.name?.startsWith(`${mode}-`))) {
-    rejected.push({ omitted: omission.name, reason: omission.reason ?? 'Capture omitted' });
+for (const omission of [...(manifest.omitted ?? []), ...(manifest.rejected ?? [])]) {
+  if ([baseMode, testMode].some(mode => omission.mode ? omission.mode === mode : omission.name?.startsWith(`${mode}-`))) {
+    rejected.push({ omitted: omission.name, reason: omission.reason ?? 'Capture omitted',
+      image: omission.image ?? null, telemetry: omission.telemetry ?? null, frameStats: omission.frameStats ?? null });
   }
 }
 
@@ -132,18 +132,20 @@ if (pairs.length) {
   const browser = await chromium.launch({ executablePath: process.env.WU_CHROMIUM });
   try {
     const page = await browser.newPage();
-    async function score(c, info) {
+    async function uriFor(c) {
       const bytes = await readFile(fixedFile(c.image));
-      const uri = `data:image/png;base64,${bytes.toString('base64')}`;
-      return page.evaluate(imageMetrics, { uri, buffer: info.buffer });
+      return `data:image/png;base64,${bytes.toString('base64')}`;
     }
     for (const { id, a, b, ia, ib } of pairs) {
       try {
-        const m1 = await score(a, ia);
-        const m2 = await score(b, ib);
+        const [baseUri, testUri] = await Promise.all([uriFor(a), uriFor(b)]);
+        const m1 = await page.evaluate(imageMetrics, { uri: baseUri, buffer: ia.buffer });
+        const m2 = await page.evaluate(imageMetrics, { uri: testUri, buffer: ib.buffer });
+        const pixelDiff = await page.evaluate(exactPixelDiff, { baseUri, testUri, buffer: ia.buffer });
         result.matched.push({ key: JSON.parse(id), actualRibbon: a.actualRibbon,
           baseContinuity: ia.effective, testContinuity: ib.effective,
-          base: m1, test: m2, relative: ratios(m1, m2) });
+          baseExperiment: ia.experiment, testExperiment: ib.experiment,
+          base: m1, test: m2, relative: ratios(m1, m2), pixelDiff });
       } catch (error) {
         rejected.push({ key: JSON.parse(id), reason: error.message });
       }
@@ -239,4 +241,40 @@ async function imageMetrics({ uri, buffer }) {
   }
   return { profile, maxLogMedianStep: peak, peakStepAtY: profile[logSteps.indexOf(peak) + 1].y0,
     macro: stats(rect(.3125, .6875, .5, .95)), mid: stats(midRect), midDirectionalPeak };
+}
+
+// Exact decoded RGBA parity; compare image pixels, not compressed PNG bytes.
+async function exactPixelDiff({ baseUri, testUri, buffer }) {
+  const [width, height] = buffer;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
+  const pixels = async uri => {
+    const image = new Image();
+    image.src = uri;
+    await image.decode();
+    if (image.width !== width || image.height !== height) throw new Error('PNG dimensions differ from telemetry');
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(image, 0, 0);
+    return ctx.getImageData(0, 0, width, height).data;
+  };
+  const a = await pixels(baseUri);
+  const b = await pixels(testUri);
+  let differingPixels = 0;
+  let maxChannelDelta = 0;
+  let absoluteDelta = 0;
+  for (let i = 0; i < a.length; i += 4) {
+    let maxDelta = 0;
+    for (let j = 0; j < 4; j++) {
+      const delta = Math.abs(a[i + j] - b[i + j]);
+      maxDelta = Math.max(maxDelta, delta);
+      absoluteDelta += delta;
+    }
+    if (maxDelta > 0) differingPixels++;
+    maxChannelDelta = Math.max(maxChannelDelta, maxDelta);
+  }
+  return { differingPixels, totalPixels: width * height,
+    identicalFraction: 1 - differingPixels / (width * height), maxChannelDelta,
+    meanAbsoluteChannelDelta: absoluteDelta / a.length };
 }

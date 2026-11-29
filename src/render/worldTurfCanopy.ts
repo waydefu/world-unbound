@@ -2,6 +2,7 @@ import type { DataTexture, Node } from 'three/webgpu';
 import { abs, dFdx, dFdy, dot, exp, floor, length, mix, positionWorld, sin, smoothstep, texture, uint, vec2, vec3 } from 'three/tsl';
 import { CANOPY_AREA_RANGE } from './worldTurfAssets';
 import { grassCrownField } from './grassPalette';
+import { refineTurfBroadRgb } from './turfBroadRefinement';
 import { canopyWind, type GrassWindUniforms } from './grassWind';
 
 /** Pigment × triangle-area weighted native contact factors, integrated over the SOD1 master
@@ -10,11 +11,36 @@ import { canopyWind, type GrassWindUniforms } from './grassWind';
  * not ambient occlusion or a fitted scene exposure. */
 export const MOTHER_CONTACT_BY_LAYER = [.569, .765, .957] as const;
 
+/** Area × pigment × contact weighted AO from the same SOD1 quadrature.
+ * worldTurfMesh uses mix(.38, 1, smoothstep(0, .068, h)).
+ * These are indirect-light factors, independent of the albedo calibration above. */
+export const MOTHER_AO_BY_LAYER = [.460416, .776502, .982622] as const;
+const MIN_AO_MASS = 1e-5;
+
+/** Blend the visible-leaf AO into existing terrain AO. With zero leaf mass the
+ * correction is exactly zero; at low mass the blend fades continuously rather
+ * than dividing tiny numbers or arbitrarily darkening uncovered soil. */
+export function blendCanopyAo(base: Node<'float'>, weightedAo: Node<'float'>, mass: Node<'float'>, weight: Node<'float'>) {
+  return base.add(weightedAo.sub(base.mul(mass)).div(mass.max(MIN_AO_MASS)).mul(weight));
+}
+
+/** Scalar specification for the weighted indirect-light blend. */
+export function blendCanopyAoValue(base: number, weightedAo: number, mass: number, weight: number): number {
+  return base + ((weightedAo - base * mass) / Math.max(mass, MIN_AO_MASS)) * weight;
+}
+
 /** The approved native green pigment multiplier relative to grassCarpetColour's green base. */
 export const MOTHER_CANOPY_GREEN_SCALE = .34 / .105;
 
 export const TURF_PHASE_CELL_M = 4;
 export const TURF_PHASE_AMPLITUDE_M = .60;
+
+export interface TurfCanopySample {
+  tone: Node<'float'>;
+  lean: Node<'vec3'>;
+  soilGaps: Node<'float'>;
+  leafAo?: { weighted: Node<'float'>, mass: Node<'float'> };
+}
 
 /** Two independent 12-bit phases from one uint PCG hash (same scramble as three/tsl hash).
  * Split the integer before conversion to float so neither shader backend loses the low bits. */
@@ -47,8 +73,8 @@ export function turfAtlasPhase(xz: Node<'vec2'>) {
 export function worldTurfCanopy(
   layers: readonly DataTexture[], noise: DataTexture, wind: DataTexture, motion: GrassWindUniforms,
   xz: Node<'vec2'>, dist: Node<'float'>, normal: Node<'vec3'>, macro: Node<'float'>, multiscale = false, filtered = false,
-  continuity?: { u: Node<'float'>, grain: Node<'float'>, surfaceFrame?: boolean },
-) {
+  continuity?: { u: Node<'float'>, grain: Node<'float'>, surfaceFrame?: boolean, mask?: number },
+): TurfCanopySample {
   const { gust, velocity } = canopyWind(xz, dist, wind, motion);
   const speed = length(velocity);
   const dir = velocity.div(speed.max(.1));
@@ -106,13 +132,26 @@ export function worldTurfCanopy(
   const patch = length(foliage.rgb).mul(CANOPY_AREA_RANGE).min(1.25);
   const visible = ground.oneMinus().max(.15);
   let base = light.div(visible).mul(3.74).add(grazing.mul(.21));
+  let leafAo: { weighted: Node<'float'>, mass: Node<'float'> } | undefined;
   // The opaque proxy must shade like the visible foliage, not unconditionally boost its
   // saturated tip colour at grazing angles. Preserve the legacy base and clamp at u=0.
   if (continuity) {
     const [rootContact, middleContact, tipContact] = MOTHER_CONTACT_BY_LAYER;
-    const nativeLight = tip.pass.oneMinus().mul(tip.green.mul(tipContact))
-      .add(middle.pass.oneMinus().mul(tip.pass).mul(middle.green.mul(middleContact)))
-      .add(root.pass.oneMinus().mul(tip.pass).mul(middle.pass).mul(root.green.mul(rootContact)));
+    let nativeLight: Node<'float'>;
+    if ((continuity.mask ?? 0) & 1) {
+      // Same visibility × pigment × contact quadrature as the albedo. Tip is in
+      // front of middle and root. Keep the mass unclamped for the AO expectation.
+      const tipLight = tip.pass.oneMinus().mul(tip.green.mul(tipContact)).toVar();
+      const middleLight = middle.pass.oneMinus().mul(tip.pass).mul(middle.green.mul(middleContact)).toVar();
+      const rootLight = root.pass.oneMinus().mul(tip.pass).mul(middle.pass).mul(root.green.mul(rootContact)).toVar();
+      nativeLight = tipLight.add(middleLight).add(rootLight).toVar();
+      const [rootAo, middleAo, tipAo] = MOTHER_AO_BY_LAYER;
+      leafAo = { weighted: tipLight.mul(tipAo).add(middleLight.mul(middleAo)).add(rootLight.mul(rootAo)), mass: nativeLight };
+    } else {
+      nativeLight = tip.pass.oneMinus().mul(tip.green.mul(tipContact))
+        .add(middle.pass.oneMinus().mul(tip.pass).mul(middle.green.mul(middleContact)))
+        .add(root.pass.oneMinus().mul(tip.pass).mul(middle.pass).mul(root.green.mul(rootContact)));
+    }
     const nativeBase = nativeLight.div(visible).mul(MOTHER_CANOPY_GREEN_SCALE);
     base = mix(base, nativeBase, continuity.u);
   }
@@ -138,14 +177,15 @@ export function worldTurfCanopy(
     const footprint = length(dX).max(length(dY));
     const closer = smoothstep(.035, .24, footprint);
     const broad = mix(foliage, coarse, closer);
-    const leaflet = broad.a.sub(.24).mul(.62).add(length(broad.rgb).mul(CANOPY_AREA_RANGE).sub(.36).mul(.16));
+    const broadRgb = continuity && ((continuity.mask ?? 0) & 4) ? refineTurfBroadRgb(broad.rgb, continuity.u, closer).toVar() : undefined;
+    const leaflet = broad.a.sub(.24).mul(.62).add(length(broadRgb ?? broad.rgb).mul(CANOPY_AREA_RANGE).sub(.36).mul(.16));
     tone = tone.mul(.88).add(leaflet.clamp(-.15, .19)).add(gust.mul(.12)).clamp(toneMin, 1.48);
-    lean = lean.add(broad.rb.sub(broad.g).mul(.24 * CANOPY_AREA_RANGE));
+    lean = lean.add((broadRgb ? broadRgb.rb.sub(broadRgb.g) : broad.rb.sub(broad.g)).mul(.24 * CANOPY_AREA_RANGE));
     if (filtered) {
-      const silhouette = dot(broad.rgb, viewAxis).mul(CANOPY_AREA_RANGE).clamp(0, 1);
+      const silhouette = dot(broadRgb ?? broad.rgb, viewAxis).mul(CANOPY_AREA_RANGE).clamp(0, 1);
       tone = tone.add(silhouette.sub(.29).mul(.16)).clamp(toneMin, 1.50);
       lean = lean.add(dir.mul(bend).mul(silhouette.mul(.115)));
     }
   }
-  return { tone, lean: vec3(lean.x, 0, lean.y), soilGaps: ground.mul(.18).add(.008).min(.13) };
+  return { tone, lean: vec3(lean.x, 0, lean.y), soilGaps: ground.mul(.18).add(.008).min(.13), leafAo };
 }

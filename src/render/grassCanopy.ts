@@ -13,6 +13,7 @@ export interface GrassCanopyWind {
   readonly skipDepthDraw?: boolean;
   readonly continuityReach?: UniformNode<'vec2', Vector2>;
   readonly continuitySurfaceFrame?: boolean;
+  readonly continuityMask?: number;
 }
 
 /** Give the continuous turf surface directional fibre, shallow relief and the same gusts as the blades. */

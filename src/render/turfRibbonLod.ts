@@ -73,9 +73,11 @@ export class TurfRibbonLod {
 
   private constructor(atlas: DataTexture | null, height: DataTexture, private readonly terrain: TerrainTextureData,
     private readonly range: number, private readonly native: WorldTurf, wind: GrassWindUniforms, shadows: boolean, private readonly proxy: boolean,
-    private readonly trial: TurfRibbonTrial | null, private readonly top: number, continuity: boolean) {
+    private readonly trial: TurfRibbonTrial | null, private readonly top: number, continuity: boolean,
+    localIncidence = false, directLoad = false) {
     const quality = trial === 'quality';
     const solid = trial === 'solid';
+    const useLocalIncidence = continuity && proxy && !solid && localIncidence;
     const geometry = solid ? createTurfSolidGeometry() : quality ? createTurfQualityGeometry(top) : createTurfRibbonGeometry(top);
     const capacity = (Math.ceil(2 * (range + CAMERA_SLACK_M) / STEP_M) + 3) ** 2;
     this.roots = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
@@ -92,7 +94,7 @@ export class TurfRibbonLod {
       : new MeshLambertNodeMaterial({
         side: DoubleSide, transparent: true, depthWrite: false, alphaTest: RIBBON_ALPHA_CUTOFF, forceSinglePass: true,
       });
-    const sampleHeight = terrainHeightNode(height);
+    const sampleHeight = terrainHeightNode(height, directLoad);
     const ribbonNormal = varyingProperty('vec3', 'turfRibbonNormal');
     const ribbonTip = varyingProperty('float', 'turfRibbonTip');
     material.positionNode = Fn(() => {
@@ -114,8 +116,16 @@ export class TurfRibbonLod {
       const bladeBend = quality || solid ? positionGeometry.y.mul(.16) : 0;
       ribbonNormal.assign(normalize(ground.normal.add(tilt).add(quality || solid
         ? vec3(along.x.mul(bladeBend), 0, along.y.mul(bladeBend)) : vec3(0, 0, 0))));
+      const vertex = vec3(tip.x, ground.y.add(h).sub(.002), tip.y);
+      if (useLocalIncidence) {
+        const p = vertex.toVar();
+        // Reuse the tip varying; side-atlas UV.y equals geometry height. The unlit
+        // ground normal (not wind-tilted shading normal) defines local incidence.
+        ribbonTip.assign(abs(dot(ground.normal, normalize(native.eye.sub(p)))));
+        return p;
+      }
       ribbonTip.assign(positionGeometry.y);
-      return vec3(tip.x, ground.y.add(h).sub(.002), tip.y);
+      return vertex;
     })();
     material.normalNode = transformNormalToView(ribbonNormal);
     const tone = atlasSample
@@ -127,7 +137,7 @@ export class TurfRibbonLod {
     material.colorNode = ribbonColour;
     material.aoNode = mix(quality || solid ? .44 : .62, 1, smoothstep(0, .72, uv().y));
     const view = normalize(positionWorld.negate());
-    const backlit = pow(saturate(dot(view, native.sunDir.negate())), 3.5).mul(smoothstep(.25, 1, ribbonTip));
+    const backlit = pow(saturate(dot(view, native.sunDir.negate())), 3.5).mul(smoothstep(.25, 1, useLocalIncidence ? uv().y : ribbonTip));
     material.emissiveNode = ribbonColour.mul(native.sunColour).mul(backlit).mul(.24 / Math.PI);
     if (!solid && atlasSample) {
       const alpha = atlasSample.r.mul(smoothstep(0, .23, uv().y));
@@ -137,7 +147,8 @@ export class TurfRibbonLod {
         // The original near weight still controls the solid geometry; this only affects atlas opacity.
         const opticalNear = continuity ? continuityRibbonWeight(continuityU(d, native.detailReach), nativeTurfCoverage(d)) : near;
         // Side silhouettes are strongest at grazing angles; the three ground layers cover overhead views.
-        const sideWeight = mix(.5, .13, smoothstep(.35, .86, abs(positionWorld.normalize().y)));
+        const incidence = useLocalIncidence ? ribbonTip : abs(positionWorld.normalize().y);
+        const sideWeight = mix(.5, .13, smoothstep(.35, .86, incidence));
         material.opacityNode = alpha.min(.999).oneMinus().pow(opticalNear.mul(far).mul(sideWeight).mul(quality ? .6666667 : 1)).oneMinus();
       } else {
         material.opacityNode = quality
@@ -158,10 +169,11 @@ export class TurfRibbonLod {
   }
 
   static async load(height: DataTexture, terrain: TerrainTextureData, range: number, native: WorldTurf, wind: GrassWindUniforms,
-    shadows: boolean, proxy: boolean, trial: TurfRibbonTrial | null = null, continuity = false) {
+    shadows: boolean, proxy: boolean, trial: TurfRibbonTrial | null = null, continuity = false,
+    localIncidence = false, directLoad = false) {
     const atlas = trial === 'solid' ? null : await loadSideAtlas();
     const top = atlas && trial ? turfRibbonAtlasTop(atlas.image.data as Uint8Array) : 1;
-    return new TurfRibbonLod(atlas, height, terrain, range, native, wind, shadows, proxy, trial, top, continuity);
+    return new TurfRibbonLod(atlas, height, terrain, range, native, wind, shadows, proxy, trial, top, continuity, localIncidence, directLoad);
   }
 
   setRenderer(handle: RendererHandle): void {
