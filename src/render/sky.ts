@@ -1,5 +1,5 @@
 import {
-  BackSide, ClampToEdgeWrapping, DataTexture, DataUtils, HalfFloatType, LinearFilter, Mesh, MeshBasicNodeMaterial,
+  BackSide, ClampToEdgeWrapping, DataTexture, DataUtils, HalfFloatType, LessDepth, LinearFilter, Mesh, MeshBasicNodeMaterial,
   RGBAFormat, SphereGeometry, Vector3,
 } from 'three/webgpu';
 import {
@@ -15,6 +15,8 @@ const SUN_COS_INNER = Math.cos(0.0045);
 const SUN_RADIANCE_PER_ILLUMINANCE = 1 / 6.8e-5;
 /** Clamp before exposure; the shader also clamps after it to stay inside half-float targets. */
 const MAX_DISC_RADIANCE = 2000;
+/** Enclose the 4096 m world even at an opposite corner/raised inspection pose, while remaining inside the 7000 m far plane. */
+const SKY_RADIUS_M = 6200;
 
 /**
  * Sky dome around the camera (which sits at the origin): samples the
@@ -47,12 +49,15 @@ export class SkyDome {
     this.table.wrapT = ClampToEdgeWrapping;
     this.table.generateMipmaps = false;
 
-    const material = new MeshBasicNodeMaterial({ side: BackSide, depthWrite: false, fog: false });
+    const material = new MeshBasicNodeMaterial({ side: BackSide, depthWrite: false, depthFunc: LessDepth, fog: false });
     material.colorNode = this.shader();
     material.name = 'sky';
-    this.mesh = new Mesh(new SphereGeometry(6000, 48, 24), material);
+    this.mesh = new Mesh(new SphereGeometry(SKY_RADIUS_M, 48, 24), material);
     this.mesh.name = 'sky';
-    this.mesh.renderOrder = -1;
+    // Draw after opaque terrain, blades and ocean (order 1), but before transparent ribbons.
+    // Preserve the depth test so covered pixels need not shade the sky. Strict less also preserves foreground
+    // depth on ties at the inspection camera's very small near plane.
+    this.mesh.renderOrder = 2;
     this.mesh.frustumCulled = false;
   }
 

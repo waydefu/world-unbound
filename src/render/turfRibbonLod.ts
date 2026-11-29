@@ -11,12 +11,14 @@ import { frustumPlanes } from '../world/cdlodMath';
 import { WORLD_MAX, WORLD_MIN } from '../world/constants';
 import { HeightCellSampler } from '../world/heightField';
 import { sodHash } from '../world/sodRoots';
-import { HEIGHT_DIM, materialDim, type TerrainTextureData } from '../world/terrainTextures';
+import { materialDim, type TerrainTextureData } from '../world/terrainTextures';
 import { TURF_NATIVE_FADE_START_M, turfVisible } from '../world/turfPopulation';
+import { ribbonTileHeightRange } from '../world/turfRibbonBounds';
 import { grassCarpetColour } from './grassPalette';
 import { grassGust, type GrassWindUniforms } from './grassWind';
 import type { RendererHandle } from './renderer';
 import { terrainHeightNode } from './terrainHeightNode';
+import { continuityRibbonWeight, continuityU } from './turfContinuityNodes';
 import {
   createTurfQualityGeometry, createTurfRibbonGeometry, createTurfSolidGeometry,
   RIBBON_ATLAS_BYTES, RIBBON_ATLAS_HEIGHT, RIBBON_ATLAS_WIDTH, turfRibbonAtlasTop, type TurfRibbonTrial,
@@ -27,6 +29,7 @@ import { nativeTurfCoverage } from './worldTurfMesh';
 const STEP_M = .145;
 const TILE_CELLS = 16;
 const PADDING_M = .32;
+const ROOT_ROUNDING_MARGIN_M = .001;
 const CAMERA_SLACK_M = 1.20;
 const ROTATION_SLACK = Math.cos(14 * Math.PI / 180);
 const RIBBON_TRIANGLES = 4;
@@ -57,6 +60,8 @@ export class TurfRibbonLod {
   private readonly planes = new Float32Array(24);
   private readonly direction = new Vector3();
   private readonly sampler = new HeightCellSampler();
+  private readonly tileHeights = new Float64Array(2);
+  private hiddenRadius = 0;
   private x = NaN;
   private y = NaN;
   private z = NaN;
@@ -68,9 +73,11 @@ export class TurfRibbonLod {
 
   private constructor(atlas: DataTexture | null, height: DataTexture, private readonly terrain: TerrainTextureData,
     private readonly range: number, private readonly native: WorldTurf, wind: GrassWindUniforms, shadows: boolean, private readonly proxy: boolean,
-    private readonly trial: TurfRibbonTrial | null, private readonly top: number) {
+    private readonly trial: TurfRibbonTrial | null, private readonly top: number, continuity: boolean,
+    localIncidence = false, directLoad = false) {
     const quality = trial === 'quality';
     const solid = trial === 'solid';
+    const useLocalIncidence = continuity && proxy && !solid && localIncidence;
     const geometry = solid ? createTurfSolidGeometry() : quality ? createTurfQualityGeometry(top) : createTurfRibbonGeometry(top);
     const capacity = (Math.ceil(2 * (range + CAMERA_SLACK_M) / STEP_M) + 3) ** 2;
     this.roots = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(DynamicDrawUsage);
@@ -87,7 +94,7 @@ export class TurfRibbonLod {
       : new MeshLambertNodeMaterial({
         side: DoubleSide, transparent: true, depthWrite: false, alphaTest: RIBBON_ALPHA_CUTOFF, forceSinglePass: true,
       });
-    const sampleHeight = terrainHeightNode(height);
+    const sampleHeight = terrainHeightNode(height, directLoad);
     const ribbonNormal = varyingProperty('vec3', 'turfRibbonNormal');
     const ribbonTip = varyingProperty('float', 'turfRibbonTip');
     material.positionNode = Fn(() => {
@@ -109,8 +116,16 @@ export class TurfRibbonLod {
       const bladeBend = quality || solid ? positionGeometry.y.mul(.16) : 0;
       ribbonNormal.assign(normalize(ground.normal.add(tilt).add(quality || solid
         ? vec3(along.x.mul(bladeBend), 0, along.y.mul(bladeBend)) : vec3(0, 0, 0))));
+      const vertex = vec3(tip.x, ground.y.add(h).sub(.002), tip.y);
+      if (useLocalIncidence) {
+        const p = vertex.toVar();
+        // Reuse the tip varying; side-atlas UV.y equals geometry height. The unlit
+        // ground normal (not wind-tilted shading normal) defines local incidence.
+        ribbonTip.assign(abs(dot(ground.normal, normalize(native.eye.sub(p)))));
+        return p;
+      }
       ribbonTip.assign(positionGeometry.y);
-      return vec3(tip.x, ground.y.add(h).sub(.002), tip.y);
+      return vertex;
     })();
     material.normalNode = transformNormalToView(ribbonNormal);
     const tone = atlasSample
@@ -122,15 +137,19 @@ export class TurfRibbonLod {
     material.colorNode = ribbonColour;
     material.aoNode = mix(quality || solid ? .44 : .62, 1, smoothstep(0, .72, uv().y));
     const view = normalize(positionWorld.negate());
-    const backlit = pow(saturate(dot(view, native.sunDir.negate())), 3.5).mul(smoothstep(.25, 1, ribbonTip));
+    const backlit = pow(saturate(dot(view, native.sunDir.negate())), 3.5).mul(smoothstep(.25, 1, useLocalIncidence ? uv().y : ribbonTip));
     material.emissiveNode = ribbonColour.mul(native.sunColour).mul(backlit).mul(.24 / Math.PI);
     if (!solid && atlasSample) {
       const alpha = atlasSample.r.mul(smoothstep(0, .23, uv().y));
       // Split the atlas opacity between crossed projections in optical-depth space.
       if (proxy) {
+        // Hand off in linear optical-depth weight, subtracting the residual folded leaf share.
+        // The original near weight still controls the solid geometry; this only affects atlas opacity.
+        const opticalNear = continuity ? continuityRibbonWeight(continuityU(d, native.detailReach), nativeTurfCoverage(d)) : near;
         // Side silhouettes are strongest at grazing angles; the three ground layers cover overhead views.
-        const sideWeight = mix(.5, .13, smoothstep(.35, .86, abs(positionWorld.normalize().y)));
-        material.opacityNode = alpha.min(.999).oneMinus().pow(near.mul(far).mul(sideWeight).mul(quality ? .6666667 : 1)).oneMinus();
+        const incidence = useLocalIncidence ? ribbonTip : abs(positionWorld.normalize().y);
+        const sideWeight = mix(.5, .13, smoothstep(.35, .86, incidence));
+        material.opacityNode = alpha.min(.999).oneMinus().pow(opticalNear.mul(far).mul(sideWeight).mul(quality ? .6666667 : 1)).oneMinus();
       } else {
         material.opacityNode = quality
           ? alpha.min(.999).oneMinus().pow(near.mul(far).mul(.6666667)).oneMinus()
@@ -150,10 +169,11 @@ export class TurfRibbonLod {
   }
 
   static async load(height: DataTexture, terrain: TerrainTextureData, range: number, native: WorldTurf, wind: GrassWindUniforms,
-    shadows: boolean, proxy: boolean, trial: TurfRibbonTrial | null = null) {
+    shadows: boolean, proxy: boolean, trial: TurfRibbonTrial | null = null, continuity = false,
+    localIncidence = false, directLoad = false) {
     const atlas = trial === 'solid' ? null : await loadSideAtlas();
     const top = atlas && trial ? turfRibbonAtlasTop(atlas.image.data as Uint8Array) : 1;
-    return new TurfRibbonLod(atlas, height, terrain, range, native, wind, shadows, proxy, trial, top);
+    return new TurfRibbonLod(atlas, height, terrain, range, native, wind, shadows, proxy, trial, top, continuity, localIncidence, directLoad);
   }
 
   setRenderer(handle: RendererHandle): void {
@@ -173,8 +193,14 @@ export class TurfRibbonLod {
   update(x: number, y: number, z: number, camera: PerspectiveCamera): void {
     const matrix = camera.matrixWorld.elements;
     const turned = this.direction.x * matrix[8] + this.direction.y * matrix[9] + this.direction.z * matrix[10] < ROTATION_SLACK;
-    const moved = !Number.isFinite(this.x) || (x - this.x) ** 2 + (y - this.y) ** 2 + (z - this.z) ** 2 > (CAMERA_SLACK_M * .75) ** 2;
-    if (moved || turned || this.fov !== camera.fov || this.aspect !== camera.aspect) {
+    const displacement2 = (x - this.x) ** 2 + (y - this.y) ** 2 + (z - this.z) ** 2;
+    const moved = !Number.isFinite(this.x) || displacement2 > (CAMERA_SLACK_M * .75) ** 2;
+    // Omitted roots remain within the new zero-opacity ring only if the entire
+    // old hidden sphere still fits inside it. Shrinking detailReach can expose
+    // roots during movement even when neither the camera nor the aspect exceeded its slack.
+    const innerSlack = this.native.detailReach.value.x - this.hiddenRadius - ROOT_ROUNDING_MARGIN_M;
+    const exposed = this.proxy && this.hiddenRadius > 0 && (innerSlack < 0 || displacement2 > innerSlack * innerSlack);
+    if (moved || turned || exposed || this.fov !== camera.fov || this.aspect !== camera.aspect) {
       this.direction.set(matrix[8], matrix[9], matrix[10]);
       this.rebuild(x, y, z, camera);
     }
@@ -195,7 +221,8 @@ export class TurfRibbonLod {
     const front = Math.floor(Math.min(WORLD_MAX, z + radius) / STEP_M);
     const r2 = radius ** 2;
     const innerStart = this.proxy ? this.native.detailReach.value.x : TURF_NATIVE_FADE_START_M;
-    const hidden2 = Math.max(0, innerStart - CAMERA_SLACK_M) ** 2;
+    this.hiddenRadius = Math.max(0, innerStart - CAMERA_SLACK_M);
+    const hidden2 = this.hiddenRadius ** 2;
     const roots = this.roots.array;
     let at = 0;
     const jitter = this.proxy ? STEP_M : .11;
@@ -217,12 +244,13 @@ export class TurfRibbonLod {
         const tdx = cx - x;
         const d2 = tdx * tdx + tdz * tdz;
         if (d2 >= tileR2) continue;
-        const lx = Math.max(0, Math.min(HEIGHT_DIM - 2, Math.floor((cx - WORLD_MIN) * .5)));
-        const lz = Math.max(0, Math.min(HEIGHT_DIM - 2, Math.floor((cz - WORLD_MIN) * .5)));
-        const li = lz * HEIGHT_DIM + lx;
-        const hMin = Math.min(heights[li], heights[li + 1], heights[li + HEIGHT_DIM], heights[li + HEIGHT_DIM + 1]);
-        const hMax = Math.max(heights[li], heights[li + 1], heights[li + HEIGHT_DIM], heights[li + HEIGHT_DIM + 1]);
-        const tilePad = padding + Math.hypot(tileHalf, (hMax - hMin) * .5 + 1.2, tileHalf);
+        // Bound all jittered roots, not just the terrain cell under the tile centre.
+        const xMin = tx * STEP_M - jitter * .5, xMax = xEnd * STEP_M + jitter * .5;
+        const zMin = tz * STEP_M - jitter * .5, zMax = zEnd * STEP_M + jitter * .5;
+        ribbonTileHeightRange(heights, xMin, zMin, xMax, zMax, this.tileHeights);
+        const hMin = this.tileHeights[0], hMax = this.tileHeights[1];
+        // Cover rounding differences between Float32 texture heights and CPU quantized interpolation.
+        const tilePad = padding + Math.hypot((xMax - xMin) * .5, (hMax - hMin) * .5, (zMax - zMin) * .5) + ROOT_ROUNDING_MARGIN_M;
         if (!turfVisible(this.planes, tdx, (hMin + hMax) * .5 - y, tdz, tilePad)) continue;
         tiles.push({ tx, tz, xEnd, zEnd, d2 });
       }
@@ -249,7 +277,7 @@ export class TurfRibbonLod {
         const h = sampler.heightAt(wx, wz);
         const dy = h - y;
         const distance2 = xz2 + dy * dy;
-        if (h <= .08 || distance2 >= r2 || distance2 <= hidden2 || !turfVisible(this.planes, dx, dy, dz, padding)) continue;
+        if (h <= .08 || distance2 >= r2 || (hidden2 > 0 && distance2 <= hidden2) || !turfVisible(this.planes, dx, dy, dz, padding)) continue;
         roots[at++] = wx;
         roots[at++] = h;
         roots[at++] = wz;

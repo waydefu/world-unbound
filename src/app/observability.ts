@@ -47,7 +47,7 @@ export class LongFrames {
         this.worstMs = frame.duration;
         let top: LoafScript | null = null;
         for (const script of frame.scripts ?? []) if (!top || script.duration > top.duration) top = script;
-        if (top) this.topScript = `${top.sourceURL.split('/').pop() || 'inline'}:${top.sourceFunctionName || 'anonymous'}`;
+        this.topScript = top ? `${top.sourceURL.split('/').pop() || 'inline'}:${top.sourceFunctionName || 'anonymous'}` : null;
       }
     });
     this.observer.observe({ type: 'long-animation-frame', buffered: false });

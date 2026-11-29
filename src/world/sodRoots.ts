@@ -24,27 +24,66 @@ export function sodCrownCount(heightX: number, heightZ: number): number {
   return Math.round(2 * Math.hypot(1, heightX * 0.5, heightZ * 0.5) * SOD_CROWNS_PER_M2);
 }
 
-/**
- * Basu–Owen-style base-four traversal of the four equal-area child triangles.
- * The least significant index digits select the coarsest children, so prefixes preserve coverage.
- * Returning the child centroid at depth 3 also supports rejecting subtrees outside the near range.
- * @hot
- */
-export function sodBarycentric(index: number, seed: number, out: Float64Array, depth = 9): void {
+/** The uncentred affine transform (u, v, signed scale) for each base-four path. */
+function triangleTransforms(depth: number): Float64Array {
+  const count = 4 ** depth;
+  const table = new Float64Array(count * 3);
+  for (let code = 0; code < count; code++) {
+    traverseTriangle(code, depth, table, code * 3, false);
+  }
+  return table;
+}
+
+/** @hot The generic traversal also builds the immutable transform tables once at module load. */
+function traverseTriangle(code: number, depth: number, out: Float64Array, offset: number, centroid: boolean): void {
   let scale = 1;
   let u = 0;
   let v = 0;
   for (let level = 0; level < depth; level++) {
-    const child = (index ^ seed) & 3;
-    index >>>= 2;
-    seed >>>= 2;
+    const child = code & 3;
+    code >>>= 2;
     const half = scale * 0.5;
     if (child === 1 || child === 3) u += half;
     if (child === 2 || child === 3) v += half;
     scale = child === 3 ? -half : half;
   }
-  out[0] = u + scale / 3;
-  out[1] = v + scale / 3;
+  if (centroid) {
+    out[offset] = u + scale / 3;
+    out[offset + 1] = v + scale / 3;
+  } else {
+    out[offset] = u;
+    out[offset + 1] = v;
+    out[offset + 2] = scale;
+  }
+}
+
+const PREFIX_TRANSFORMS = triangleTransforms(3);
+const TAIL_TRANSFORMS = triangleTransforms(6);
+
+/**
+ * Basu–Owen-style base-four traversal of the four equal-area child triangles.
+ * The least significant index digits select the coarsest children, so prefixes preserve coverage.
+ * Returning the child centroid at depth 3 also supports rejecting subtrees outside the near range.
+ * The common depth-9 path composes a three-digit prefix and six-digit tail. Their offsets
+ * and scales are exact dyadic numbers; adding the final scale / 3 afterwards preserves
+ * the original traversal's floating-point rounding and every authored root position.
+ * @hot
+ */
+export function sodBarycentric(index: number, seed: number, out: Float64Array, depth = 9): void {
+  const code = index ^ seed;
+  const prefix = (code & 63) * 3;
+  const scale = PREFIX_TRANSFORMS[prefix + 2];
+  if (depth === 3) {
+    out[0] = PREFIX_TRANSFORMS[prefix] + scale / 3;
+    out[1] = PREFIX_TRANSFORMS[prefix + 1] + scale / 3;
+  } else if (depth === 9) {
+    const tail = ((code >>> 6) & 4095) * 3;
+    const shift = scale * TAIL_TRANSFORMS[tail + 2] / 3;
+    out[0] = (PREFIX_TRANSFORMS[prefix] + scale * TAIL_TRANSFORMS[tail]) + shift;
+    out[1] = (PREFIX_TRANSFORMS[prefix + 1] + scale * TAIL_TRANSFORMS[tail + 1]) + shift;
+  } else {
+    traverseTriangle(code, depth, out, 0, true);
+  }
 }
 
 /** Converts the same local triangle coordinates to either side of the terrain lattice diagonal. @hot */

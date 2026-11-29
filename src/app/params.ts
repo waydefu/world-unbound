@@ -11,6 +11,8 @@ export type { BackendChoice, Weather };
 export type QualityName = 'low' | 'med' | 'high';
 export type SodView = 'edge' | 'standing' | 'elevated' | 'backlight';
 export type TurfDrawOff = 'full' | 'folded' | 'ribbon' | 'canopy';
+export type TurfContinuityStage = 0 | 1 | 2;
+export interface TurfContinuitySettings { stage: TurfContinuityStage; mask: number }
 
 export interface DebugParams {
   /** Index of a fixed test camera. */
@@ -48,6 +50,13 @@ export interface DebugParams {
   turfBench: TurfBenchmark | null;
   turfLod: 20 | 30 | null;
   turfTrial: TurfTrial | null;
+  /** Opt-in continuity material trial; requires canopy LOD and a non-low quality tier. */
+  turfContinuity: boolean;
+  turfContinuityStage: TurfContinuityStage;
+  /** Stage 2 only: 1 = canopy AO, 2 = surface ribbon incidence, 4 = canopy texture/colour. */
+  turfContinuityMask: number;
+  /** Independent integer texture-address experiment, canopy LOD only. */
+  turfLoad: boolean;
   turfOff: TurfDrawOff | null;
   turfCull: boolean;
   turfRibbon: TurfRibbonTrial | null;
@@ -109,6 +118,11 @@ export function parseParams(search: string): DebugParams {
   const ribbon = p.get('turfRibbon');
   const turfLod = worldTurf && turfBench === null && !turfReference ? (lod === '30' ? 30 : lod === '20' ? 20 : null) : null;
   const turfTrial = turfLod !== null && (trial === 'mesh' || trial === 'canopy') ? trial : null;
+  const continuityEligible = turfTrial === 'canopy' && q !== 'low';
+  const rawContinuity = p.get('turfContinuity');
+  const turfContinuityStage: TurfContinuityStage = !continuityEligible ? 0 : rawContinuity === '2' ? 2 : rawContinuity === '1' ? 1 : 0;
+  const rawMask = p.get('turfContinuityMask');
+  const turfContinuityMask = turfContinuityStage === 2 ? rawMask !== null && /^[0-7]$/.test(rawMask) ? Number(rawMask) : 7 : 0;
   return {
     cam: cam === null ? (sodView !== null ? 2 : inspect || inspectPose || turfView === 'macro' ? 6 : 5) : Math.floor(cam),
     perf,
@@ -134,6 +148,10 @@ export function parseParams(search: string): DebugParams {
     turfBench,
     turfLod,
     turfTrial,
+    turfContinuity: turfContinuityStage !== 0,
+    turfContinuityStage,
+    turfContinuityMask,
+    turfLoad: continuityEligible && p.get('turfLoad') === '1',
     turfOff: turfTrial === 'canopy' && (drawOff === 'full' || drawOff === 'folded' || drawOff === 'ribbon' || drawOff === 'canopy') ? drawOff : null,
     turfCull: turfTrial === 'canopy' && p.get('turfCull') === '1',
     turfRibbon: turfTrial === 'canopy' && (ribbon === 'trim' || ribbon === 'depth' || ribbon === 'quality' || ribbon === 'solid') ? ribbon : null,

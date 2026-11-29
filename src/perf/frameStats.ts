@@ -29,10 +29,20 @@ export class FrameStats {
   readonly historyMean = new Float32Array(HISTORY);
   readonly historyP95 = new Float32Array(HISTORY);
   readonly historyScale = new Float32Array(HISTORY);
+  readonly historyEndMs = new Float64Array(HISTORY);
+  readonly historyFrames = new Uint32Array(HISTORY);
+  readonly historyLong50 = new Uint32Array(HISTORY);
+  readonly historyLong100 = new Uint32Array(HISTORY);
+  readonly historyScaleMin = new Float32Array(HISTORY);
+  readonly historyScaleMax = new Float32Array(HISTORY);
   historyCount = 0;
   private windowMs = 0;
   private windowStart = 0;
   private windowFrames = 0;
+  private windowLong50 = 0;
+  private windowLong100 = 0;
+  private windowScaleMin = Infinity;
+  private windowScaleMax = -Infinity;
 
   /** @hot */
   push(intervalMs: number, scale: number): void {
@@ -44,8 +54,10 @@ export class FrameStats {
     this.head = (this.head + 1) % RING;
     if (this.filled < RING) this.filled++;
     this.totalFrames++;
-    if (intervalMs > 50) this.longFrames50++;
-    if (intervalMs > 100) this.longFrames100++;
+    if (intervalMs > 50) { this.longFrames50++; this.windowLong50++; }
+    if (intervalMs > 100) { this.longFrames100++; this.windowLong100++; }
+    this.windowScaleMin = Math.min(this.windowScaleMin, scale);
+    this.windowScaleMax = Math.max(this.windowScaleMax, scale);
     this.windowMs += intervalMs;
     this.windowFrames++;
     if (this.windowMs >= HISTORY_WINDOW_MS) this.closeWindow(scale);
@@ -70,11 +82,21 @@ export class FrameStats {
       this.historyMean[this.historyCount] = this.windowMs / n;
       this.historyP95[this.historyCount] = view[Math.min(count - 1, Math.floor(count * 0.95))];
       this.historyScale[this.historyCount] = scale;
+      this.historyEndMs[this.historyCount] = this.windowStart + this.windowMs;
+      this.historyFrames[this.historyCount] = n;
+      this.historyLong50[this.historyCount] = this.windowLong50;
+      this.historyLong100[this.historyCount] = this.windowLong100;
+      this.historyScaleMin[this.historyCount] = this.windowScaleMin;
+      this.historyScaleMax[this.historyCount] = this.windowScaleMax;
       this.historyCount++;
     }
     this.windowStart += this.windowMs;
     this.windowMs = 0;
     this.windowFrames = 0;
+    this.windowLong50 = 0;
+    this.windowLong100 = 0;
+    this.windowScaleMin = Infinity;
+    this.windowScaleMax = -Infinity;
   }
 
   /** Percentiles over the last `maxSamples` frames (default: whole ring). Low frequency only. */

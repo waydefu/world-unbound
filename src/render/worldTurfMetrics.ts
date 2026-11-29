@@ -27,6 +27,14 @@ export interface WorldTurfMetrics {
 
 export interface TurfTrialMetrics {
   mode: TurfTrial;
+  /** Present only when the opt-in continuity material trial is actually active. */
+  continuity?: true;
+  continuityStage?: 1 | 2;
+  /** Stage-2 configured factors. Surface incidence additionally requires surface-frame geometry. */
+  continuityMask?: number;
+  localIncidence?: true;
+  /** Independent integer texture-address path. */
+  directLoad?: true;
   detailBlendM: { start: number; end: number };
   reducedCrownDivisor: number;
   full: TurfLayerCount;

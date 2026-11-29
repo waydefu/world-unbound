@@ -1,12 +1,15 @@
 # Handoff
 
-Snapshot: 2026-11-22, based on merged turf diagnostics PR #46, handoff PR #45 and the owner's fixed-camera A/B. Read [AGENTS.md](../AGENTS.md) first (binding), then this handoff, then [INDEX.md](INDEX.md). For tools, environment and token-efficient discovery, see [process/agent-workflow.md](process/agent-workflow.md). Confirm open Issues and latest `main` before planning.
+Snapshot: 2026-11-29, based on merged #54 and prior phone A/B. The current lossless optimization candidate is not yet owner-accepted. Read [AGENTS.md](../AGENTS.md) first (binding), then this handoff, then [INDEX.md](INDEX.md). For tools, environment and token-efficient discovery, see [process/agent-workflow.md](process/agent-workflow.md). Confirm open Issues and latest `main` before planning.
 
-Base main: 67da0fe3968c5993827cbcbcfeba2dc436d8e47f
+Base main: 91515d4a36f5e366de9e6f9a4ac77a7fa94e4b11
 
 ## 30-second resume (verify GitHub state before acting)
 
-- **Accepted baseline:** PRs #28–#32 merged at this snapshot; do not redo their grass/wind implementation.
+- **Accepted baseline:** PRs #28–#32 are the earlier merged baseline; do not redo their grass/wind implementation.
+- **#54 已合併。** 3–4 m 完整葉形交接、1.65 m 站姿、較寬 resident window、移動重建優化。#53 的 Lambert、opaque full-detail 與選用 solid 亦已合併，但兩版不代表手機或畫質驗收通過。
+- **草毯連續性試驗（PR #55）。** [六位代理十輪共識及實測](specs/s1-turf-continuity-consensus.md)。`turfContinuity=1` 仍是獨立 opt-in；不改完整母模、密度與既有模式，未批准全域草毯或真機效能。
+- **本輪無損優化候選。** [研究、具體改動與驗收](specs/s1-turf-lossless-optimization.md)；保留 79,524 葉／m² 邏輯密度與母模。尚需可信 CI、全域盲審及真機。
 - **#50 草葉近景對照。** 自由貼地觀察、同一姿態重播、坡面葉身試驗與驗收缺口見[近景對照](specs/s1-turf-inspection.md)。全域畫質與手機 60 FPS 仍待驗收。
 - **Current grass build:** [PR #39](https://github.com/waydefu/world-unbound/pull/39) integrated rooted turf and soil. [PR #40](https://github.com/waydefu/world-unbound/pull/40) added the rotatable `?cam=6&q=med` view. The complete master is available at `?sod=full&sodView=edge`.
 - **Turf phone handoff.** Fixed lowland standing on POCO F8 Ultra, WebGPU Medium at scale 1.0, measured 9.1 FPS with all turf and 20.1 FPS with ribbon drawing hidden. See the [ribbon and depth experiments](specs/s1-turf-lighting-diagnostics.md#草片輪廓與深度試驗) and [controlled layer comparisons](specs/s1-turf-rendering-experiment.md).

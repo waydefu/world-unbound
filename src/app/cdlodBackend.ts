@@ -1,4 +1,5 @@
-import { type Camera, type DataTexture, type DirectionalLight, Group, type Mesh, type PerspectiveCamera } from 'three/webgpu';
+import { type Camera, type DataTexture, type DirectionalLight, Group, type Mesh, type PerspectiveCamera, type UniformNode, Vector2 } from 'three/webgpu';
+import { uniform } from 'three/tsl';
 import { MemoryPartition, type MemoryRegistry } from '../perf/memoryRegistry';
 import type { SlidingRate } from '../perf/slidingRate';
 import type { Weather } from '../env/weather';
@@ -12,8 +13,10 @@ import { cascadeCameras, type CascadeCamera } from '../render/shadows';
 import { createTerrainTextures, type TerrainTextures } from '../render/terrainTextures';
 import { LEVELS } from '../world/cdlodPyramid';
 import type { MaterialStep, TerrainTextureData } from '../world/terrainTextures';
+import { TURF_DETAIL_BLEND, turfDetailStart } from '../world/turfPopulation';
 import type { ResolvedCamera } from './cameras';
 import type { QualityTier } from './quality';
+import type { TurfContinuitySettings, TurfContinuityStage } from './params';
 import type { AppState } from './report';
 import type { TerrainBackend } from './terrainBackend';
 import type { TerrainClient } from './terrainClient';
@@ -50,6 +53,10 @@ export class CdlodBackend implements TerrainBackend {
   private season = [1, 0, 0];
   carpetWind: WindTexture | null = null;
   readonly carpetMotion = createGrassWind();
+  /** A live handoff uniform only for the opt-in shader; native retains its own update state. */
+  readonly continuityReach: UniformNode<'vec2', Vector2> | undefined;
+  readonly continuityStage: TurfContinuityStage;
+  readonly continuityMask: number;
   private updates = 0;
   private wetness = 0;
   private weather: Weather = 'clear';
@@ -73,8 +80,16 @@ export class CdlodBackend implements TerrainBackend {
     private readonly turfRelief = false,
     private readonly filteredTurf = false,
     private readonly skipCanopyDraw = false,
+    continuity: TurfContinuitySettings = { stage: 0, mask: 0 },
+    private readonly continuitySurfaceFrame = false,
   ) {
     this.root.name = 'terrain-root';
+    // Keep the warm-up endpoints nondegenerate until the native update supplies the actual focal reach.
+    const initialReach = turfDetailStart(1);
+    this.continuityStage = tier.name === 'low' ? 0 : continuity.stage;
+    this.continuityMask = this.continuityStage === 2 ? continuity.mask : 0;
+    this.continuityReach = this.continuityStage !== 0
+      ? uniform(new Vector2(initialReach, initialReach * TURF_DETAIL_BLEND)) : undefined;
     // The low tier keeps the material texture at 4 m texels (1025 squared): a quarter of the memory.
     const step: MaterialStep = tier.name === 'low' ? 2 : 1;
     this.textures = this.client.requestTextures(step);
@@ -141,6 +156,8 @@ export class CdlodBackend implements TerrainBackend {
       carpet: this.carpetWind ? {
         map: this.carpetWind.texture, motion: this.carpetMotion, depth: depth?.textures,
         relief: this.turfRelief, filtered: this.filteredTurf, skipDepthDraw: this.skipCanopyDraw,
+        continuityReach: this.continuityReach, continuitySurfaceFrame: this.continuityReach ? this.continuitySurfaceFrame : undefined,
+        continuityMask: this.continuityReach ? this.continuityMask : undefined,
       } : null,
     });
     terrain.account(memory);

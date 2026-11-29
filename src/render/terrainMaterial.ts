@@ -10,7 +10,8 @@ import { canopyShade, grassCarpetColour, grassCarpetWeight, groundCover, meadowT
 import { triplanarChannel, triplanarSlope } from './noiseSampling';
 import { soilColour } from './soilPalette';
 import { soilSurface, type SoilSurfaceTextures } from './soilSurface';
-import { worldTurfCanopy } from './worldTurfCanopy';
+import { continuityU } from './turfContinuityNodes';
+import { blendCanopyAo, type TurfCanopySample, worldTurfCanopy } from './worldTurfCanopy';
 
 /**
  * Procedural PBR terrain material (G1.3). The chunk colour attribute carries
@@ -121,10 +122,17 @@ export function createTerrainMaterial(noise: DataTexture, lite = false, surface:
   const baseGrass = groundCover(macro, wet01, veg, season).mul(canopyShade(veg.r, grassDist, grassRange))
     .mul(surface && !lite ? tipColour.mul(grassDetail) : float(1));
   const depth = surface?.carpet?.depth;
-  const carpet = depth && surface?.carpet
+  // Match the native and ribbon root-distance handoff without moving the legacy ground-cover masks.
+  const continuityReach = surface?.carpet?.continuityReach;
+  const continuity = !lite && continuityReach ? {
+    u: continuityU(dist, continuityReach), grain, surfaceFrame: surface?.carpet?.continuitySurfaceFrame,
+    mask: surface?.carpet?.continuityMask ?? 0,
+  } : undefined;
+  const carpet: TurfCanopySample | null = depth && surface?.carpet
     ? surface.carpet.skipDepthDraw
       ? { tone: float(1), lean: vec3(0), soilGaps: float(.008) }
-      : worldTurfCanopy(depth, noise, surface.carpet.map, surface.carpet.motion, pW.xz, grassDist, nGeo, macro, surface.carpet.relief, surface.carpet.filtered)
+      : worldTurfCanopy(depth, noise, surface.carpet.map, surface.carpet.motion, pW.xz, continuity ? dist : grassDist,
+        nGeo, macro, surface.carpet.relief, surface.carpet.filtered, continuity)
     : surface?.carpet && surface.grassCover
     ? grassCanopy(surface.grassCover, noise, surface.carpet, pW.xz, grassDist, nGeo, macro, lite) : null;
   const vegetationCell = depth && surfaceUv && surface
@@ -189,7 +197,13 @@ export function createTerrainMaterial(noise: DataTexture, lite = false, surface:
     material.normalNode = transformNormalToView(nW);
   }
   const rockOcclusion = mix(w.w, w.w.max(0.55), rock.mul(detail));
-  material.aoNode = surface ? rockOcclusion : w.w;
+  const baseAo = surface ? rockOcclusion : w.w;
+  // Only the actual depth canopy's leaf-covered fraction receives the mother
+  // AO proxy. Preserve unexposed handoff, rock/soil and all legacy paths.
+  material.aoNode = continuity && carpet?.leafAo
+    ? blendCanopyAo(baseAo, carpet.leafAo.weighted, carpet.leafAo.mass,
+      continuity.u.mul(carpetWeight).mul(grass).mul(float(1).sub(exposed)))
+    : baseAo;
 
   return {
     material,

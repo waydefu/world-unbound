@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { createAppState } from '../src/app/appState';
 import { parseParams } from '../src/app/params';
-import { chooseQuality, pixelRatioForBudget } from '../src/app/quality';
+import { chooseQuality, pixelRatioForBudget, QUALITY } from '../src/app/quality';
+import { buildReport } from '../src/app/report';
+import type { CapabilityReport } from '../src/platform/capabilities';
 import { DEFAULT_DYNAMIC_RESOLUTION, DynamicResolution, snapRefreshPeriod } from '../src/perf/dynamicResolution';
 import { FrameStats } from '../src/perf/frameStats';
 import { SampleRing } from '../src/perf/sampleRing';
@@ -115,6 +118,31 @@ describe('FrameStats', () => {
     expect(s.historyCount).toBe(2);
     expect(s.historyMean[0]).toBeCloseTo(16, 3);
     expect(s.historyScale[0]).toBeCloseTo(0.9, 5);
+  });
+
+  it('exports actual soak window ends, frame counts and scale ranges without including hidden time', () => {
+    const s = new FrameStats();
+    s.push(60, 1);
+    s.noteResume();
+    s.push(45000, .5); // Must not affect counts, time or minimum scale.
+    s.push(120, .7);
+    for (let i = 0; i < 90; i++) s.push(110, .9);
+    for (let i = 0; i < 455; i++) s.push(22, .8);
+    s.push(16, .8); // Incomplete third window, included only in session totals.
+    expect(s.historyCount).toBe(2);
+    expect(s.elapsedHistoryMs).toBe(20_106);
+
+    const params = parseParams('');
+    const state = createAppState(QUALITY.med, params, false, 0, 64);
+    // Capabilities are passed through the report and irrelevant to this test.
+    const report = buildReport(state, s, new DynamicResolution(), new MemoryRegistry(BUDGET_BALANCED), {} as CapabilityReport, params);
+    expect(report.soak).toEqual({ elapsedSeconds: 20.1, windows: [
+      { endMs: 10_080, tSeconds: 10.08, frames: 92, longOver50Ms: 92, longOver100Ms: 91,
+        meanMs: 109.57, p95Ms: 110, scale: .9, scaleMin: .7, scaleMax: 1 },
+      { endMs: 20_090, tSeconds: 20.09, frames: 455, longOver50Ms: 0, longOver100Ms: 0,
+        meanMs: 22, p95Ms: 22, scale: .8, scaleMin: .8, scaleMax: .8 },
+    ] });
+    expect(report.frames).toMatchObject({ total: 548, longOver50Ms: 92, longOver100Ms: 91 });
   });
 });
 

@@ -2,7 +2,7 @@ import {
   DynamicDrawUsage, IndirectStorageBufferAttribute, InstancedBufferAttribute, Matrix4, type PerspectiveCamera, Vector2,
   StorageBufferAttribute, Vector3, Vector4, type Group, type Mesh, type UniformNode,
 } from 'three/webgpu';
-import { atomicAdd, atomicStore, attribute, dot, floor, Fn, If, instanceIndex, length, mix, storage, uint, uniform, uniformArray } from 'three/tsl';
+import { atomicAdd, atomicStore, attribute, dot, floor, Fn, If, instanceIndex, mix, storage, uint, uniform, uniformArray } from 'three/tsl';
 import { MemoryPartition, type MemoryRegistry } from '../perf/memoryRegistry';
 import { frustumPlanes } from '../world/cdlodMath';
 import { WORLD_MAX, WORLD_MIN } from '../world/constants';
@@ -14,7 +14,6 @@ import { collectTurfMasterReference, collectTurfRoots, TURF_CROWN_PADDING_M, TUR
 import type { RendererHandle } from './renderer';
 import { TURF_REDUCED_TRIANGLES_PER_LEAF, worldTurfGeometry, worldTurfMesh, type TurfMeshOptions } from './worldTurfMesh';
 import type { WorldTurfMetrics } from './worldTurfMetrics';
-
 const CAPACITY = 524_288;
 const TRIAL_CAPACITY = 131_072;
 const WORKGROUP = 64;
@@ -70,7 +69,6 @@ export class WorldTurf {
   private overflow = false;
   private readonly capacity: number;
   readonly crownDivisor: number;
-
   constructor(private readonly root: Group, private readonly terrain: TerrainTextureData,
     private readonly options: Omit<TurfMeshOptions, 'eye' | 'season' | 'reach' | 'reference' | 'unfaded'>,
     private readonly reference: { readonly x: number; readonly z: number; readonly origins: Float32Array } | null,
@@ -130,11 +128,13 @@ export class WorldTurf {
           const offset = root.xyz.sub(this.eye).toVar();
           const visibleRoot = uint(1).toVar();
           if (!this.reference && this.benchmark !== 'all') {
-            const distance = length(offset).toVar();
-            If(distance.greaterThan(this.drawLimit), () => { visibleRoot.assign(0); });
+            // Nonnegative distance thresholds can be squared, as in CPU selection.
+            const distance2 = dot(offset, offset).toVar();
+            If(distance2.greaterThan(this.drawLimit.mul(this.drawLimit)), () => { visibleRoot.assign(0); });
             if (this.trial) {
-              const limit = mix(this.detailReach.x, this.detailReach.y, root.w.sub(floor(root.w)));
-              If(this.folded ? distance.lessThan(limit) : distance.greaterThanEqual(limit), () => { visibleRoot.assign(0); });
+              const limit = mix(this.detailReach.x, this.detailReach.y, root.w.sub(floor(root.w))).toVar();
+              const limit2 = limit.mul(limit);
+              If(this.folded ? distance2.lessThan(limit2) : distance2.greaterThanEqual(limit2), () => { visibleRoot.assign(0); });
             }
           }
           const testFrustum = () => {
