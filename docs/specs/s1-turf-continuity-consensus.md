@@ -94,3 +94,25 @@ WU_CHROMIUM=/tmp/chromium WU_CAPTURE_REVISION=$(git rev-parse HEAD) \
 - 測試：`tests/{world-turf,turf-continuity-nodes,turf-canopy-optics}.test.ts`；研究/capture：`tools/{turf-capture,turf-score,turf-shader-cost}.mjs`、`tools/{turf-distance-diagnostics,turf-phase-study}.py`；文件 `docs/INDEX.md`、`docs/HANDOFF.md`、本文件。
 - 刪除 `turfContinuity=1` 立刻回原模式；若需整批回退，revert 本階段遠端 commit（父節點保留 #55 原先驗證 SHA）。PR 保持 draft，不直接 main、不合併、不自行批准。
 - AI 自述與本地測試不是 GitHub Actions 的權威 CI 證明，且正式 CI 綠亦不代表手機畫面與 FPS 通過。
+
+### 實際生成 Shader 成本（B2）
+
+`tools/turf-shader-cost.mjs` 捕獲真正提交給 WebGL2 / WebGPU 的 GLSL / WGSL，配對材質 family+stage、原碼雜湊和取樣呼叫點；不是 GPU 指令數、執行中 bandwidth 或 timer。軟體 WebGL2 640×360 同坡站姿全讀回：18/18 unique shader，兩組 13 world draws、4 turf draws、12,437,525 world reported tris、12,033,908 grass-submitted tris，完整/折疊/ribbon population 完全一致。該工具 exit0：native vert/frag 9/15、ribbon vert/frag 3/16、terrain vert/frag 2/40 static texture-call sites，全部不增；native 原碼雜湊相同。
+
+WebGPU 全 readback 初次基準成功、候選瀏覽器 Target crashed；重試亦有基準與候選 resource crash。為避免把 null 當0，工具隔離每組瀏覽器，新增清楚標示的低資源 `--static-only`（關閉 turfStats readback、不做 population verdict）：
+
+```sh
+WU_CHROMIUM=/tmp/chromium WU_TURF_WIDTH=480 WU_TURF_HEIGHT=270 \
+  WU_CAPTURE_REVISION=93969edc5f81331776b19a8f031515776eb5a485 \
+  node tools/turf-shader-cost.mjs out/turf-cost-static webgpu slope standing --sources --static-only
+```
+
+重新執行 exit0、`static-only-pass`，22/22 unique shaders，native/terrain/ribbon vertex+fragment 的各取樣點數同上，native 原碼雜湊相同、無 unmatched；兩組均实际 trim，root counts null，故不聲稱 WebGPU GPU population 完整通過。PCG 和 RMS/exp 的額外 ALU 仍須手機 profiling，不可用靜態 fetch 點數保證等於原 GPU frame time。
+
+### 補充畫面與獨立視覺檢查
+
+- WebGL2 slope macro 1280×590、同 build 同 mode：exit0。完整 72,452 冠叢 / 14,345,496 tris、folded 47,745 / 4,297,050 tris，ribbon 31,548 cells，on/off 完全相同。全圖 91.9085% 像素完全相同（背景光學變化預期），下方45%近屏 99.5515% 像素完全相同；macro ROI 中位Y不變，高通 RMS 100.95%。視覺仍見完整葉面、葉尖與遮疊，非母模所有坡地或風動的驗收。
+- 驗證代理實作完成後獨立目視最終雙後端拼圖：近葉高頻仍保留、遠近亮度跳階確實減弱；暗色半圓仍可辨，遠處斜向底紋與平面感未消除，粗尺度暗綠雲狀斑塊更明顯。只接受為 opt-in 可重現候選，不升級預設、不認定畫質達標。
+- Seam raised 640×360 基準（尚未啟用 continuity）在 WebGPU 與 WebGL2 均觸發既有 capture 的 `frame looks blank` assertion；候選未測，未更改或放寬門檻。不能據此判定 B2 回歸或通過，亦不推測確切根因。改補 highland standing WebGL2 640×360：匹配組 exit0，最大 logY 跳變 −50.32%、近屏中位Y +.07%、高通 100.27%、中距方向相關 −2.69%；仍非全地圖/動態通過。
+
+遠端 runtime 候選 commit `93969edc5f81331776b19a8f031515776eb5a485` 的正式 GitHub Actions [run 46279115548](https://github.com/waydefu/world-unbound/actions/runs/46279115548) 已於本輪確認 completed/success（visual-audit、app-checks、policy-syntax、base-policy、m0-files、dependency-review、final-gate 全綠）。本次後續只修改審核工具（各組 browser 隔離、明示 static-only）與本文件，runtime tree 的生產原碼不變；後續 head 必須獨立檢查 CI。仍未執行整套 opt-in 場景／動態矩陣、真機 MSAA depth、POCO F8 Ultra 60s/10min；不批准畫質或60 FPS。

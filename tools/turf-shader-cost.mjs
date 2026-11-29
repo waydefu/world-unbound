@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { chromium } from 'playwright';
 
-const help = `Usage: node tools/turf-shader-cost.mjs [directory] [both|webgpu|webgl2] [site] [view] [--sources] [--baseline-only]
+const help = `Usage: node tools/turf-shader-cost.mjs [directory] [both|webgpu|webgl2] [site] [view] [--sources] [--baseline-only] [--static-only]
 Defaults: out/turf-cost both slope standing
 WU_BASE: production preview URL (default http://127.0.0.1:4174/world-unbound/)
 WU_CAPTURE_REVISION: revision of the SERVED build (not inferred from this tool's checkout)
@@ -22,6 +22,7 @@ WU_TURF_WIDTH / WU_TURF_HEIGHT: viewport, default 640 × 360
 WU_TURF_COST_TIMEOUT_MS: timeout per page, default 300000
 --sources: also save the captured shader sources
 --baseline-only: capture an older build; never issue a comparison verdict
+--static-only: stop at first ready frame; omit geometry readback and population verdict
 Output: shader-cost.json, including failures, static call-site counts and actual modes.
 `;
 const argv = process.argv.slice(2);
@@ -32,8 +33,9 @@ if (argv.includes('--help') || argv.includes('-h')) {
 const [dir = 'out/turf-cost', backendArg = 'both', site = 'slope', view = 'standing', ...extra] = argv.filter(arg => !arg.startsWith('--'));
 const sources = argv.includes('--sources');
 const baselineOnly = argv.includes('--baseline-only');
+const staticOnly = argv.includes('--static-only');
 const backends = backendArg === 'both' ? ['webgl2', 'webgpu'] : [backendArg];
-if (extra.length || argv.some(arg => arg.startsWith('--') && !['--sources', '--baseline-only'].includes(arg))
+if (extra.length || argv.some(arg => arg.startsWith('--') && !['--sources', '--baseline-only', '--static-only'].includes(arg))
   || !backends.every(backend => ['webgl2', 'webgpu'].includes(backend))) throw new Error(help);
 const origin = process.env.WU_BASE ?? 'http://127.0.0.1:4174/world-unbound/';
 const width = Number(process.env.WU_TURF_WIDTH ?? 640);
@@ -43,7 +45,7 @@ if (![width, height, timeout].every(n => Number.isSafeInteger(n) && n > 0)) thro
 const settings = {
   q: 'med', cam: '6', hud: '0', day: '6', hour: '13', wx: 'clear', exposure: '1.428', scale: '1',
   turfSite: site, turfView: view, captureMs: '0', walk: '0', sward: 'world',
-  turfLod: '20', turfTrial: 'canopy', turfRibbon: 'depth', turfFrame: 'surface', turfStats: '1',
+  turfLod: '20', turfTrial: 'canopy', turfRibbon: 'depth', turfFrame: 'surface', turfStats: staticOnly ? '0' : '1',
 };
 
 function gitRevision() {
@@ -61,11 +63,12 @@ const output = {
     localPlaywrightDependency: project.devDependencies.playwright,
     node: process.version,
   },
-  origin, viewport: { width, height, deviceScaleFactor: 1 }, settings, baselineOnly,
+  origin, viewport: { width, height, deviceScaleFactor: 1 }, settings, baselineOnly, staticOnly,
   limitations: [
     'SwiftShader headless: never a device FPS or GPU time verdict.',
     'Counts are static built-in call sites (including helper functions), not executed operations or bytes.',
     'Absolute GPU indirect triangles are taken from turfStats readback, not renderer.info alone.',
+    'Static-only mode does not assert complete GPU populations or draw counts; it is a shader-site check only.',
     'Shader pairing uses named turf varyings, WGSL labels and linked GLSL CDLOD vertex + canopy fragment signatures; ambiguous matches fail.',
   ],
   results: [],
@@ -73,7 +76,7 @@ const output = {
 await mkdir(dir, { recursive: true });
 
 /** Runs in the page, before the app uses either graphics API. */
-function installHooks({ backend }) {
+function installHooks({ backend, staticOnly }) {
   const records = [];
   const errors = [];
   const state = { records, errors, hooks: [], frame: null };
@@ -178,7 +181,7 @@ function installHooks({ backend }) {
     if (!ready) return;
     const report = window.__wu.report();
     const turf = report.world?.grass?.worldTurf;
-    if (report.world?.grass?.triangleCountComplete && turf?.trial?.full?.triangles != null && turf.trial.folded?.triangles != null) {
+    if (staticOnly || (report.world?.grass?.triangleCountComplete && turf?.trial?.full?.triangles != null && turf.trial.folded?.triangles != null)) {
       state.frame = report;
     }
   });
@@ -255,8 +258,8 @@ function checkMode(report, backend, mode) {
   if (!allowed.includes(turf?.ribbonLod?.mode)) errors.push('Unexpected actual ribbon mode');
   if (mode === 'continuity' && turf?.trial?.continuity !== true) errors.push('Continuity not active in telemetry');
   if (mode === 'baseline' && turf?.trial?.continuity === true) errors.push('Baseline unexpectedly enables continuity');
-  if (!report?.world?.grass?.triangleCountComplete || turf?.submittedTriangles == null
-    || turf?.trial?.full?.triangles == null || turf?.trial?.folded?.triangles == null) errors.push('Indirect triangle counts not complete');
+  if (!staticOnly && (!report?.world?.grass?.triangleCountComplete || turf?.submittedTriangles == null
+    || turf?.trial?.full?.triangles == null || turf?.trial?.folded?.triangles == null)) errors.push('Indirect triangle counts not complete');
   if (report?.world?.grass?.targetLeavesPerM2 !== 79524) errors.push('Logical mother-model density changed');
   return errors;
 }
@@ -271,7 +274,7 @@ async function capture(browser, backend, mode) {
   page.on('requestfailed', request => captured.problems.push(`request failed: ${request.url()}`));
   page.on('response', response => { if (response.status() >= 400) captured.problems.push(`HTTP ${response.status()}: ${response.url()}`); });
   try {
-    await page.addInitScript(installHooks, { backend });
+    await page.addInitScript(installHooks, { backend, staticOnly });
     await page.goto(url.href, { timeout });
     await page.waitForFunction(() => window.__turfShaderCost?.frame || document.querySelector('#boot-message')?.textContent.startsWith('Could not start'),
       null, { timeout, polling: 250 });
@@ -317,7 +320,8 @@ function compare(baseline, continuity) {
     return verdict;
   }
   if (!isDeepStrictEqual(baseline.conditions, continuity.conditions)) verdict.problems.push('Camera, lighting, buffer or actual ribbon mode differs');
-  if (!isDeepStrictEqual(baseline.population, continuity.population)) verdict.problems.push('Population, draw or submitted/reported triangle counts differ');
+  verdict.populationCompared = !staticOnly;
+  if (!staticOnly && !isDeepStrictEqual(baseline.population, continuity.population)) verdict.problems.push('Population, draw or submitted/reported triangle counts differ');
   for (const family of ['native', 'ribbon', 'terrain']) for (const stage of ['vertex', 'fragment']) {
     const group = shaders => shaders.filter(shader => shader.stage === stage && shader.families.includes(family));
     const b = group(baseline.shaders);
@@ -367,27 +371,32 @@ function compare(baseline, continuity) {
 for (const backend of backends) {
   const result = { backend, chromium: null, captures: [], comparison: null };
   output.results.push(result);
-  let browser;
   try {
     const args = ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
     if (backend === 'webgpu') args.push('--enable-unsafe-webgpu', '--enable-features=Vulkan', '--use-vulkan=swiftshader');
-    browser = await chromium.launch({ executablePath: process.env.WU_CHROMIUM, args });
-    result.chromium = browser.version();
+    // A heavy grass WebGPU device can retain large allocations after page.close().
+    // Isolate each capture in a fresh browser; do not compare different browser builds.
     for (const mode of baselineOnly ? ['baseline'] : ['baseline', 'continuity']) {
-      result.captures.push(await capture(browser, backend, mode));
+      const browser = await chromium.launch({ executablePath: process.env.WU_CHROMIUM, args });
+      try {
+        const version = browser.version();
+        if (result.chromium && result.chromium !== version) throw new Error('Chromium build changed between captures');
+        result.chromium = version;
+        result.captures.push(await capture(browser, backend, mode));
+      } finally {
+        await browser.close();
+      }
     }
     if (!baselineOnly) result.comparison = compare(...result.captures);
     result.status = baselineOnly ? (result.captures[0].status === 'captured' ? 'baseline-only' : 'fail') : result.comparison.status;
   } catch (error) {
     result.error = error.message;
     result.status = 'fail';
-  } finally {
-    if (browser) await browser.close();
   }
   await writeFile(join(dir, 'shader-cost.json'), JSON.stringify(output, null, 2) + '\n');
 }
 output.finishedAt = new Date().toISOString();
-output.status = output.results.some(result => result.status === 'fail') ? 'fail' : baselineOnly ? 'baseline-only' : 'pass';
+output.status = output.results.some(result => result.status === 'fail') ? 'fail' : baselineOnly ? 'baseline-only' : staticOnly ? 'static-only-pass' : 'pass';
 await writeFile(join(dir, 'shader-cost.json'), JSON.stringify(output, null, 2) + '\n');
 console.log(`Shader cost ${output.status}: ${join(dir, 'shader-cost.json')}`);
 if (output.status === 'fail') process.exitCode = 1;
