@@ -12,6 +12,8 @@ URL 固定使用 `?cam=6&turfSite=slope&turfView=macro&perf=1&q=med&scale=1&back
 
 GPU pass 加總不能當作單幀占用。效能模式的 `gpuRenderPasses` 額外提供已解析的最近一幀逐 pass 時間。context ID 由 Three.js 生成，跨會話會改變。草片和母模同在主 pass，仍須使用各層開關比較。診斷時分別比較一次 `shadows=0`、`turfOff=ribbon`、`turfOff=full`、`turfOff=folded`、`turfOff=canopy`，每次只改一個開關。這些測試用於估計各層對成本的影響。正式品質／效能驗收使用所有畫質層。
 
+`perf=1` 只鎖定相機並啟用 CPU 診斷；正式固定畫質比較仍須明確指定 `scale=1`，並核對實際 `viewport.renderScaleLocked` 和 `viewport.renderScaleChanges`。`soak.windows` 每一筆是累計有效幀間隔至少 10 秒的完整窗口，`endMs` 與相容欄 `tSeconds` 指向實際累計結束時間，而非預設的 10 秒倍數；`frames`、`longOver50Ms`、`longOver100Ms` 與 `scaleMin`／`scaleMax` 記錄窗口內的樣本數、慢幀數及尺度範圍，原 `scale` 為末幀尺度。未滿窗口及背景暫停不計入完整窗口；`soak.elapsedSeconds` 仍包含尚未結束的有效窗口。這不是實際牆鐘時長。
+
 另開 `turfStats=1` 做間接繪製計數取樣，保留 `countSource`、取樣年齡及各層結果。只有實際無繪製或讀回計數為 0 才回報 0，停用、等待或相機已改變時仍回報 null。原 `triangles` 欄在未取到完整數據時是小計，可用 `triangleCountComplete` 辨識；正式效能記錄使用 `turfStats=0`。
 
 ## 畫面驗收

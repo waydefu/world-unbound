@@ -87,8 +87,11 @@ async function captureStageOne(browser) {
   const modes = {
     normal: {},
     master: { sward: 'world', turfReference: '1' },
+    // Compatibility names: both run against the current build, not a historical #49 checkout.
     pr49: { sward: 'world', turfLod: '30', turfTrial: 'canopy', turfRibbon: 'quality' },
     surface: { sward: 'world', turfLod: '30', turfTrial: 'canopy', turfRibbon: 'quality', turfFrame: 'surface' },
+    'current-depth': { sward: 'world', turfLod: '20', turfTrial: 'canopy', turfRibbon: 'depth', turfFrame: 'surface' },
+    'current-solid': { sward: 'world', turfLod: '20', turfTrial: 'canopy', turfRibbon: 'solid', turfFrame: 'surface' },
   };
   const prior48 = process.env.WU_BASE_48;
   if (prior48) modes.pr48 = { sward: 'world', turfLod: '30', turfTrial: 'canopy' };
@@ -177,11 +180,17 @@ async function captureStageOne(browser) {
             assert.equal(turf.reference, mode === 'master', name);
             assert.equal(turf.overflow, false, name);
             if (mode !== 'master') {
-              assert.equal(turf.ribbonLod?.rangeM, 30, name);
+              assert.equal(turf.ribbonLod?.rangeM, Number(modes[mode].turfLod), name);
               assert.equal(turf.trial?.mode, 'canopy', name);
             }
-            if (mode === 'pr49' || mode === 'surface') assert.equal(turf.ribbonLod?.mode, 'quality', name);
-            if (mode === 'surface') assert.equal(report.params.turfFrame, 'surface', name);
+            const requestedRibbon = modes[mode].turfRibbon;
+            if (requestedRibbon) {
+              assert.equal(report.params.turfRibbon, requestedRibbon, name);
+              // Depth depends on actual MSAA availability; WebGL2 must use trim.
+              const allowed = requestedRibbon === 'depth' ? (backend === 'webgpu' ? ['depth', 'trim'] : ['trim']) : [requestedRibbon];
+              assert(allowed.includes(turf.ribbonLod?.mode), name + ': unexpected actual ribbon mode');
+            }
+            if (modes[mode].turfFrame) assert.equal(report.params.turfFrame, modes[mode].turfFrame, name);
           }
           const { day, hour, weather, sunAltitudeDeg, moonIllumination, exposure, windDirDeg, windSpeedMs } = report.environment;
           const conditions = {
@@ -207,7 +216,8 @@ async function captureStageOne(browser) {
           await writeFile(join(dir, image), Buffer.from(png.split(',')[1], 'base64'));
           await writeFile(join(dir, telemetry), JSON.stringify(report, null, 2) + '\n');
 
-          manifest.captures.push({ mode, site, ...sample, url: url.href, image, telemetry, ...conditions, frameStats, referencePatchContainsEye });
+          manifest.captures.push({ mode, site, ...sample, url: url.href, image, telemetry, ...conditions, frameStats, referencePatchContainsEye,
+            requestedRibbon: report.params.turfRibbon ?? null, actualRibbon: turf?.ribbonLod?.mode ?? null });
           await saveManifest();
           console.log(`ok ${name}`);
         } finally {

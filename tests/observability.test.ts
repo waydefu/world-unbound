@@ -1,9 +1,40 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Frustum, Matrix4, PerspectiveCamera } from 'three/webgpu';
+import { LongFrames } from '../src/app/observability';
 import { SlidingRate } from '../src/perf/slidingRate';
 import { SampleRing } from '../src/perf/sampleRing';
 import { ChunkRequests } from '../src/world/chunkRequests';
 import { countChunks } from '../src/render/chunkStats';
+
+describe('LongFrames', () => {
+  it('clears old script attribution when a new worst frame has no script entries', () => {
+    let callback: PerformanceObserverCallback | undefined;
+    class MockObserver {
+      static supportedEntryTypes = ['long-animation-frame'];
+      constructor(onEntries: PerformanceObserverCallback) { callback = onEntries; }
+      observe(): void { /* The test delivers entries directly. */ }
+    }
+    vi.stubGlobal('PerformanceObserver', MockObserver);
+    try {
+      const frames = new LongFrames();
+      frames.start();
+      const emit = (duration: number, scripts: unknown[]) => {
+        const entry = { duration, scripts } as unknown as PerformanceEntry;
+        callback?.({ getEntries: () => [entry] } as PerformanceObserverEntryList, {} as PerformanceObserver);
+      };
+      emit(65, [{ sourceURL: 'https://example.com/scene.js', sourceFunctionName: 'rebuild', duration: 40 }]);
+      expect(frames.topScript).toBe('scene.js:rebuild');
+      emit(90, []);
+      expect(frames.worstMs).toBe(90);
+      expect(frames.topScript).toBeNull();
+      emit(60, [{ sourceURL: 'https://example.com/later.js', sourceFunctionName: 'update', duration: 30 }]);
+      expect(frames.count).toBe(3);
+      expect(frames.topScript).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe('SlidingRate', () => {
   it('reports the per-second sum over the window and forgets old events', () => {

@@ -1,5 +1,5 @@
 import type { DynamicResolution } from '../perf/dynamicResolution';
-import { HISTORY_WINDOW_MS, type FrameStats, type Percentiles } from '../perf/frameStats';
+import type { FrameStats, Percentiles } from '../perf/frameStats';
 import type { MemoryRegistry } from '../perf/memoryRegistry';
 import type { CapabilityReport } from '../platform/capabilities';
 import { TERRAIN_VERSION } from '../world/constants';
@@ -134,10 +134,16 @@ export function buildReport(
   const history = [];
   for (let i = 0; i < stats.historyCount; i++) {
     history.push({
-      tSeconds: ((i + 1) * HISTORY_WINDOW_MS) / 1000,
+      tSeconds: stats.historyEndMs[i] / 1000,
+      endMs: stats.historyEndMs[i],
+      frames: stats.historyFrames[i],
+      longOver50Ms: stats.historyLong50[i],
+      longOver100Ms: stats.historyLong100[i],
       meanMs: round(stats.historyMean[i]),
       p95Ms: round(stats.historyP95[i]),
       scale: round(stats.historyScale[i]),
+      scaleMin: round(stats.historyScaleMin[i]),
+      scaleMax: round(stats.historyScaleMax[i]),
     });
   }
   return {

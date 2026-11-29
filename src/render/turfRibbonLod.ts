@@ -11,8 +11,9 @@ import { frustumPlanes } from '../world/cdlodMath';
 import { WORLD_MAX, WORLD_MIN } from '../world/constants';
 import { HeightCellSampler } from '../world/heightField';
 import { sodHash } from '../world/sodRoots';
-import { HEIGHT_DIM, materialDim, type TerrainTextureData } from '../world/terrainTextures';
+import { materialDim, type TerrainTextureData } from '../world/terrainTextures';
 import { TURF_NATIVE_FADE_START_M, turfVisible } from '../world/turfPopulation';
+import { ribbonTileHeightRange } from '../world/turfRibbonBounds';
 import { grassCarpetColour } from './grassPalette';
 import { grassGust, type GrassWindUniforms } from './grassWind';
 import type { RendererHandle } from './renderer';
@@ -27,6 +28,7 @@ import { nativeTurfCoverage } from './worldTurfMesh';
 const STEP_M = .145;
 const TILE_CELLS = 16;
 const PADDING_M = .32;
+const ROOT_ROUNDING_MARGIN_M = .001;
 const CAMERA_SLACK_M = 1.20;
 const ROTATION_SLACK = Math.cos(14 * Math.PI / 180);
 const RIBBON_TRIANGLES = 4;
@@ -57,6 +59,8 @@ export class TurfRibbonLod {
   private readonly planes = new Float32Array(24);
   private readonly direction = new Vector3();
   private readonly sampler = new HeightCellSampler();
+  private readonly tileHeights = new Float64Array(2);
+  private hiddenRadius = 0;
   private x = NaN;
   private y = NaN;
   private z = NaN;
@@ -173,8 +177,14 @@ export class TurfRibbonLod {
   update(x: number, y: number, z: number, camera: PerspectiveCamera): void {
     const matrix = camera.matrixWorld.elements;
     const turned = this.direction.x * matrix[8] + this.direction.y * matrix[9] + this.direction.z * matrix[10] < ROTATION_SLACK;
-    const moved = !Number.isFinite(this.x) || (x - this.x) ** 2 + (y - this.y) ** 2 + (z - this.z) ** 2 > (CAMERA_SLACK_M * .75) ** 2;
-    if (moved || turned || this.fov !== camera.fov || this.aspect !== camera.aspect) {
+    const displacement2 = (x - this.x) ** 2 + (y - this.y) ** 2 + (z - this.z) ** 2;
+    const moved = !Number.isFinite(this.x) || displacement2 > (CAMERA_SLACK_M * .75) ** 2;
+    // Omitted roots remain within the new zero-opacity ring only if the entire
+    // old hidden sphere still fits inside it. Shrinking detailReach can expose
+    // roots during movement even when neither the camera nor the aspect exceeded its slack.
+    const innerSlack = this.native.detailReach.value.x - this.hiddenRadius - ROOT_ROUNDING_MARGIN_M;
+    const exposed = this.proxy && this.hiddenRadius > 0 && (innerSlack < 0 || displacement2 > innerSlack * innerSlack);
+    if (moved || turned || exposed || this.fov !== camera.fov || this.aspect !== camera.aspect) {
       this.direction.set(matrix[8], matrix[9], matrix[10]);
       this.rebuild(x, y, z, camera);
     }
@@ -195,7 +205,8 @@ export class TurfRibbonLod {
     const front = Math.floor(Math.min(WORLD_MAX, z + radius) / STEP_M);
     const r2 = radius ** 2;
     const innerStart = this.proxy ? this.native.detailReach.value.x : TURF_NATIVE_FADE_START_M;
-    const hidden2 = Math.max(0, innerStart - CAMERA_SLACK_M) ** 2;
+    this.hiddenRadius = Math.max(0, innerStart - CAMERA_SLACK_M);
+    const hidden2 = this.hiddenRadius ** 2;
     const roots = this.roots.array;
     let at = 0;
     const jitter = this.proxy ? STEP_M : .11;
@@ -217,12 +228,13 @@ export class TurfRibbonLod {
         const tdx = cx - x;
         const d2 = tdx * tdx + tdz * tdz;
         if (d2 >= tileR2) continue;
-        const lx = Math.max(0, Math.min(HEIGHT_DIM - 2, Math.floor((cx - WORLD_MIN) * .5)));
-        const lz = Math.max(0, Math.min(HEIGHT_DIM - 2, Math.floor((cz - WORLD_MIN) * .5)));
-        const li = lz * HEIGHT_DIM + lx;
-        const hMin = Math.min(heights[li], heights[li + 1], heights[li + HEIGHT_DIM], heights[li + HEIGHT_DIM + 1]);
-        const hMax = Math.max(heights[li], heights[li + 1], heights[li + HEIGHT_DIM], heights[li + HEIGHT_DIM + 1]);
-        const tilePad = padding + Math.hypot(tileHalf, (hMax - hMin) * .5 + 1.2, tileHalf);
+        // Bound all jittered roots, not just the terrain cell under the tile centre.
+        const xMin = tx * STEP_M - jitter * .5, xMax = xEnd * STEP_M + jitter * .5;
+        const zMin = tz * STEP_M - jitter * .5, zMax = zEnd * STEP_M + jitter * .5;
+        ribbonTileHeightRange(heights, xMin, zMin, xMax, zMax, this.tileHeights);
+        const hMin = this.tileHeights[0], hMax = this.tileHeights[1];
+        // Cover rounding differences between Float32 texture heights and CPU quantized interpolation.
+        const tilePad = padding + Math.hypot((xMax - xMin) * .5, (hMax - hMin) * .5, (zMax - zMin) * .5) + ROOT_ROUNDING_MARGIN_M;
         if (!turfVisible(this.planes, tdx, (hMin + hMax) * .5 - y, tdz, tilePad)) continue;
         tiles.push({ tx, tz, xEnd, zEnd, d2 });
       }
@@ -249,7 +261,7 @@ export class TurfRibbonLod {
         const h = sampler.heightAt(wx, wz);
         const dy = h - y;
         const distance2 = xz2 + dy * dy;
-        if (h <= .08 || distance2 >= r2 || distance2 <= hidden2 || !turfVisible(this.planes, dx, dy, dz, padding)) continue;
+        if (h <= .08 || distance2 >= r2 || (hidden2 > 0 && distance2 <= hidden2) || !turfVisible(this.planes, dx, dy, dz, padding)) continue;
         roots[at++] = wx;
         roots[at++] = h;
         roots[at++] = wz;
