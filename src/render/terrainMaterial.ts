@@ -10,6 +10,7 @@ import { canopyShade, grassCarpetColour, grassCarpetWeight, groundCover, meadowT
 import { triplanarChannel, triplanarSlope } from './noiseSampling';
 import { soilColour } from './soilPalette';
 import { soilSurface, type SoilSurfaceTextures } from './soilSurface';
+import { continuityU } from './turfContinuityNodes';
 import { worldTurfCanopy } from './worldTurfCanopy';
 
 /**
@@ -121,10 +122,16 @@ export function createTerrainMaterial(noise: DataTexture, lite = false, surface:
   const baseGrass = groundCover(macro, wet01, veg, season).mul(canopyShade(veg.r, grassDist, grassRange))
     .mul(surface && !lite ? tipColour.mul(grassDetail) : float(1));
   const depth = surface?.carpet?.depth;
+  // Match the native and ribbon root-distance handoff without moving the legacy ground-cover masks.
+  const continuityReach = surface?.carpet?.continuityReach;
+  const continuity = !lite && continuityReach ? {
+    u: continuityU(dist, continuityReach), grain, surfaceFrame: surface?.carpet?.continuitySurfaceFrame,
+  } : undefined;
   const carpet = depth && surface?.carpet
     ? surface.carpet.skipDepthDraw
       ? { tone: float(1), lean: vec3(0), soilGaps: float(.008) }
-      : worldTurfCanopy(depth, noise, surface.carpet.map, surface.carpet.motion, pW.xz, grassDist, nGeo, macro, surface.carpet.relief, surface.carpet.filtered)
+      : worldTurfCanopy(depth, noise, surface.carpet.map, surface.carpet.motion, pW.xz, continuity ? dist : grassDist,
+        nGeo, macro, surface.carpet.relief, surface.carpet.filtered, continuity)
     : surface?.carpet && surface.grassCover
     ? grassCanopy(surface.grassCover, noise, surface.carpet, pW.xz, grassDist, nGeo, macro, lite) : null;
   const vegetationCell = depth && surfaceUv && surface

@@ -33,6 +33,7 @@ Where everything is. Read the protected [AGENTS.md](../AGENTS.md) before acting;
 | [Environment production and acceptance](process/visual-review.md#environment-production-and-acceptance) | Real-world references, approved masters and full-scene verification for environment systems |
 | [Worldwide turf acceptance](specs/s1-rooted-soil.md#全域草毯驗收) | Approved master density, map-wide visual standard and acceptance evidence |
 | [S1 lossless turf optimization](specs/s1-turf-lossless-optimization.md) | 2026-11-29 research, exact root sampling, correctness and device verification |
+| [S1 turf continuity consensus](specs/s1-turf-continuity-consensus.md) | Six agents × ten rounds; optical handoff, matched capture, measured iterations and rollback |
 | [process/agent-workflow.md](process/agent-workflow.md) | Tool-neutral workflow, commands, environment and token-saving notes for any agent (handover) |
 | [process/subagents.md](process/subagents.md) | Which subagent and model for which job; parallel fan-outs use Haiku |
 | [research/environment-systems.md](research/environment-systems.md) | Environment systems research overview (fields, weather, sky, water, ecology, surface, audio) and proposed order |

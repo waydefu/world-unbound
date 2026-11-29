@@ -95,7 +95,12 @@ async function captureStageOne(browser) {
   };
   const prior48 = process.env.WU_BASE_48;
   if (prior48) modes.pr48 = { sward: 'world', turfLod: '30', turfTrial: 'canopy' };
-  const requestedModes = process.env.WU_TURF_VARIANTS?.split(',') ?? Object.keys(modes);
+  // Preserve the original matrix unless experiments are explicitly requested.
+  const defaultModes = Object.keys(modes);
+  modes['current-trim'] = { ...modes['current-depth'], turfRibbon: 'trim' };
+  modes['continuity-depth'] = { ...modes['current-depth'], turfContinuity: '1' };
+  modes['continuity-trim'] = { ...modes['current-trim'], turfContinuity: '1' };
+  const requestedModes = process.env.WU_TURF_VARIANTS?.split(',') ?? defaultModes;
   assert(requestedModes.every(mode => Object.hasOwn(modes, mode)), 'Unknown Stage 1 comparison mode');
   assert.equal(new Set(requestedModes).size, requestedModes.length, 'Duplicate Stage 1 comparison mode');
   assert(requestedModes.some(mode => mode !== 'pr48'), 'The #48 origin needs a local comparison');
@@ -192,6 +197,10 @@ async function captureStageOne(browser) {
             }
             if (modes[mode].turfFrame) assert.equal(report.params.turfFrame, modes[mode].turfFrame, name);
           }
+          const requestedContinuity = modes[mode].turfContinuity === '1';
+          const effectiveContinuity = turf?.trial?.continuity === true;
+          if (requestedContinuity) assert.equal(report.params.turfContinuity, true, name + ': continuity not requested in app');
+          assert.equal(effectiveContinuity, requestedContinuity, name + ': continuity not effective as requested');
           const { day, hour, weather, sunAltitudeDeg, moonIllumination, exposure, windDirDeg, windSpeedMs } = report.environment;
           const conditions = {
             pose, backend, day, hour, weather, sunAltitudeDeg, moonIllumination, exposure, windDirDeg, windSpeedMs,
@@ -217,7 +226,7 @@ async function captureStageOne(browser) {
           await writeFile(join(dir, telemetry), JSON.stringify(report, null, 2) + '\n');
 
           manifest.captures.push({ mode, site, ...sample, url: url.href, image, telemetry, ...conditions, frameStats, referencePatchContainsEye,
-            requestedRibbon: report.params.turfRibbon ?? null, actualRibbon: turf?.ribbonLod?.mode ?? null });
+            requestedRibbon: report.params.turfRibbon ?? null, actualRibbon: turf?.ribbonLod?.mode ?? null, requestedContinuity, effectiveContinuity });
           await saveManifest();
           console.log(`ok ${name}`);
         } finally {

@@ -27,6 +27,8 @@ export interface WorldTurfMetrics {
 
 export interface TurfTrialMetrics {
   mode: TurfTrial;
+  /** Present only when the opt-in continuity material trial is actually active. */
+  continuity?: true;
   detailBlendM: { start: number; end: number };
   reducedCrownDivisor: number;
   full: TurfLayerCount;

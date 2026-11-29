@@ -1,4 +1,4 @@
-import type { DataTexture, Node } from 'three/webgpu';
+import type { DataTexture, Node, UniformNode, Vector2 } from 'three/webgpu';
 import { dFdx, dFdy, dot, float, length, mix, positionWorld, sin, smoothstep, texture, vec2, vec3 } from 'three/tsl';
 import { SWARD_COVER_METRES } from '../world/grassCover';
 import { grassCrownField } from './grassPalette';
@@ -11,6 +11,8 @@ export interface GrassCanopyWind {
   readonly relief?: boolean;
   readonly filtered?: boolean;
   readonly skipDepthDraw?: boolean;
+  readonly continuityReach?: UniformNode<'vec2', Vector2>;
+  readonly continuitySurfaceFrame?: boolean;
 }
 
 /** Give the continuous turf surface directional fibre, shallow relief and the same gusts as the blades. */

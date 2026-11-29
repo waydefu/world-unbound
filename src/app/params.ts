@@ -48,6 +48,8 @@ export interface DebugParams {
   turfBench: TurfBenchmark | null;
   turfLod: 20 | 30 | null;
   turfTrial: TurfTrial | null;
+  /** Opt-in continuity material trial; requires canopy LOD and a non-low quality tier. */
+  turfContinuity: boolean;
   turfOff: TurfDrawOff | null;
   turfCull: boolean;
   turfRibbon: TurfRibbonTrial | null;
@@ -134,6 +136,7 @@ export function parseParams(search: string): DebugParams {
     turfBench,
     turfLod,
     turfTrial,
+    turfContinuity: turfTrial === 'canopy' && q !== 'low' && p.get('turfContinuity') === '1',
     turfOff: turfTrial === 'canopy' && (drawOff === 'full' || drawOff === 'folded' || drawOff === 'ribbon' || drawOff === 'canopy') ? drawOff : null,
     turfCull: turfTrial === 'canopy' && p.get('turfCull') === '1',
     turfRibbon: turfTrial === 'canopy' && (ribbon === 'trim' || ribbon === 'depth' || ribbon === 'quality' || ribbon === 'solid') ? ribbon : null,

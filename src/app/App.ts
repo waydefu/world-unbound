@@ -90,7 +90,7 @@ export class App {
     this.clock = new EnvironmentClock(this.environment, params.exposure);
     this.terrain = params.terrain === 'chunks'
       ? new ChunkBackend(client, this.memory, noise.texture, this.environment.ocean.floorTexture, tier, this.observer.uploads)
-      : new CdlodBackend(client, this.memory, noise.texture, tier, this.observer.uploads, params.shadows ? tier.shadows.cascades : 0, params.sward && params.grass, params.soilPreview, !params.grass, params.worldTurf, params.turfBench !== null, params.turfLod !== null, params.turfTrial === 'canopy', params.turfOff === 'canopy');
+      : new CdlodBackend(client, this.memory, noise.texture, tier, this.observer.uploads, params.shadows ? tier.shadows.cascades : 0, params.sward && params.grass, params.soilPreview, !params.grass, params.worldTurf, params.turfBench !== null, params.turfLod !== null, params.turfTrial === 'canopy', params.turfOff === 'canopy', params.turfContinuity, params.turfFrame === 'surface');
     this.vegetation = new VegetationBackend({
       ocean: this.environment.ocean, sun: this.environment.sun, terrain: this.terrain, tier, memory: this.memory,
       uploads: this.observer.uploads, noise: noise.texture, grass: params.grass, sward: params.sward, shadows: params.shadows, fullSod: params.sodView !== null,

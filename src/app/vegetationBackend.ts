@@ -171,7 +171,7 @@ export class VegetationBackend {
       uploads.add(performance.now(), master.bytes);
       if (this.options.turfLod !== null) {
         const lod = await TurfRibbonLod.load(terrain.gpu.height, terrain.data, this.options.turfLod, this.worldTurf,
-          terrain.carpetMotion, this.options.shadows, trial === 'canopy', this.options.turfRibbon);
+          terrain.carpetMotion, this.options.shadows, trial === 'canopy', this.options.turfRibbon, terrain.continuityReach !== undefined);
         lod.mesh.visible = this.options.turfOff !== 'ribbon';
         terrain.root.add(lod.mesh);
         this.turfRibbonLod = lod;
@@ -232,6 +232,9 @@ export class VegetationBackend {
     this.foldedTurf?.sunDir.value.set(sx, sy, sz);
     this.foldedTurf?.sunColour.value.set(sr, sg, sb);
     this.worldTurf?.update(nowMs, eye.x, eye.y, eye.z, camera, bufferHeight);
+    if (this.worldTurf && this.options.terrain instanceof CdlodBackend) {
+      this.options.terrain.continuityReach?.value.copy(this.worldTurf.detailReach.value);
+    }
     this.foldedTurf?.update(nowMs, eye.x, eye.y, eye.z, camera, bufferHeight);
     this.turfRibbonLod?.update(eye.x, eye.y, eye.z, camera);
     if (grass === null) {
@@ -270,6 +273,9 @@ export class VegetationBackend {
     if (native && state.worldTurf && folded && this.options.turfTrial) {
       const detail = native.detailReach.value;
       state.worldTurf = combineWorldTurfMetrics(state.worldTurf, folded.metrics(), this.options.turfTrial, detail.x, detail.y, folded.crownDivisor);
+      if (state.worldTurf.trial && this.options.terrain instanceof CdlodBackend && this.options.terrain.continuityReach) {
+        state.worldTurf.trial.continuity = true;
+      }
     }
     if (state.worldTurf) state.worldTurf.ribbonLod = this.turfRibbonLod?.metrics() ?? null;
     state.windUpdates = this.wind?.updates ?? 0;

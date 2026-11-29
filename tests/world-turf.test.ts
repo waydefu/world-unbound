@@ -156,6 +156,23 @@ describe('world turf', () => {
       .toMatchObject({ turfOff: null, turfCull: false, exposure: null });
   });
 
+  it('opts into continuity only for the canopy LOD and supported tiers', () => {
+    const trial = '?sward=world&turfLod=30&turfTrial=canopy';
+    expect(parseParams(trial).turfContinuity).toBe(false);
+    expect(parseParams(`${trial}&turfContinuity=1`).turfContinuity).toBe(true);
+    for (const query of ['&q=med', '&q=high', '&turfFrame=surface', '&turfOff=ribbon&turfCull=1&turfRibbon=depth']) {
+      expect(parseParams(`${trial}&turfContinuity=1${query}`).turfContinuity).toBe(true);
+    }
+    for (const query of ['&q=low', '&terrain=chunks', '&grass=0', '&turfReference=1', '&turfBench=all', '&sod=full']) {
+      expect(parseParams(`${trial}&turfContinuity=1${query}`).turfContinuity).toBe(false);
+    }
+    for (const query of ['?turfContinuity=1', '?sward=world&turfContinuity=1', '?sward=world&turfLod=30&turfTrial=mesh&turfContinuity=1',
+      '?sward=world&turfTrial=canopy&turfContinuity=1', `${trial}&turfContinuity=true`]) {
+      expect(parseParams(query).turfContinuity).toBe(false);
+    }
+    expect(parseParams('?sward=world&turfLod=20&turfTrial=canopy&turfContinuity=1').turfContinuity).toBe(true);
+  });
+
   it('preserves native roots across real terrain samples and the 13 m draw batches', async () => {
     const terrain = buildTerrainTextures(1);
     const { pages: assets, origins } = await readMaster();

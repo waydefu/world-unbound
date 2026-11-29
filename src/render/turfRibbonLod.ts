@@ -18,6 +18,7 @@ import { grassCarpetColour } from './grassPalette';
 import { grassGust, type GrassWindUniforms } from './grassWind';
 import type { RendererHandle } from './renderer';
 import { terrainHeightNode } from './terrainHeightNode';
+import { continuityRibbonWeight, continuityU } from './turfContinuityNodes';
 import {
   createTurfQualityGeometry, createTurfRibbonGeometry, createTurfSolidGeometry,
   RIBBON_ATLAS_BYTES, RIBBON_ATLAS_HEIGHT, RIBBON_ATLAS_WIDTH, turfRibbonAtlasTop, type TurfRibbonTrial,
@@ -72,7 +73,7 @@ export class TurfRibbonLod {
 
   private constructor(atlas: DataTexture | null, height: DataTexture, private readonly terrain: TerrainTextureData,
     private readonly range: number, private readonly native: WorldTurf, wind: GrassWindUniforms, shadows: boolean, private readonly proxy: boolean,
-    private readonly trial: TurfRibbonTrial | null, private readonly top: number) {
+    private readonly trial: TurfRibbonTrial | null, private readonly top: number, continuity: boolean) {
     const quality = trial === 'quality';
     const solid = trial === 'solid';
     const geometry = solid ? createTurfSolidGeometry() : quality ? createTurfQualityGeometry(top) : createTurfRibbonGeometry(top);
@@ -132,9 +133,12 @@ export class TurfRibbonLod {
       const alpha = atlasSample.r.mul(smoothstep(0, .23, uv().y));
       // Split the atlas opacity between crossed projections in optical-depth space.
       if (proxy) {
+        // Hand off in linear optical-depth weight, subtracting the residual folded leaf share.
+        // The original near weight still controls the solid geometry; this only affects atlas opacity.
+        const opticalNear = continuity ? continuityRibbonWeight(continuityU(d, native.detailReach), nativeTurfCoverage(d)) : near;
         // Side silhouettes are strongest at grazing angles; the three ground layers cover overhead views.
         const sideWeight = mix(.5, .13, smoothstep(.35, .86, abs(positionWorld.normalize().y)));
-        material.opacityNode = alpha.min(.999).oneMinus().pow(near.mul(far).mul(sideWeight).mul(quality ? .6666667 : 1)).oneMinus();
+        material.opacityNode = alpha.min(.999).oneMinus().pow(opticalNear.mul(far).mul(sideWeight).mul(quality ? .6666667 : 1)).oneMinus();
       } else {
         material.opacityNode = quality
           ? alpha.min(.999).oneMinus().pow(near.mul(far).mul(.6666667)).oneMinus()
@@ -154,10 +158,10 @@ export class TurfRibbonLod {
   }
 
   static async load(height: DataTexture, terrain: TerrainTextureData, range: number, native: WorldTurf, wind: GrassWindUniforms,
-    shadows: boolean, proxy: boolean, trial: TurfRibbonTrial | null = null) {
+    shadows: boolean, proxy: boolean, trial: TurfRibbonTrial | null = null, continuity = false) {
     const atlas = trial === 'solid' ? null : await loadSideAtlas();
     const top = atlas && trial ? turfRibbonAtlasTop(atlas.image.data as Uint8Array) : 1;
-    return new TurfRibbonLod(atlas, height, terrain, range, native, wind, shadows, proxy, trial, top);
+    return new TurfRibbonLod(atlas, height, terrain, range, native, wind, shadows, proxy, trial, top, continuity);
   }
 
   setRenderer(handle: RendererHandle): void {
