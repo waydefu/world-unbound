@@ -35,7 +35,7 @@ Where everything is. Read the protected [AGENTS.md](../AGENTS.md) before acting;
 | [process/agent-workflow.md](process/agent-workflow.md) | Tool-neutral workflow, commands, environment and token-saving notes for any agent (handover) |
 | [process/subagents.md](process/subagents.md) | Which subagent and model for which job; parallel fan-outs use Haiku |
 | [research/environment-systems.md](research/environment-systems.md) | Environment systems research overview (fields, weather, sky, water, ecology, surface, audio) and proposed order |
-| [research/2026-12-replan.md](research/2026-12-replan.md) | Proposal (not approved): playable-slice-first re-plan after reviewing five external projects; Fable 5.2 review record |
+| [research/2026-12-replan.md](research/2026-12-replan.md) | Re-plan proposal v3: environment first with a walkable viewpoint (owner direction 2026-12-01), lessons from five external projects, Fable 5.2 review record |
 | [research/grass-specimens.md](research/grass-specimens.md) | Hellesylt grass ecology and three isolated blind-review specimens |
 | [research/grass-carpet.md](research/grass-carpet.md) | Accepted grass carpet baseline, comparisons and reproduction notes (#32) |
 
