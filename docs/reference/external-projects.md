@@ -69,3 +69,25 @@ Looked at 2026-11-17 from page source and marketing text only (not run; no perfo
 - Do not replace the TypeScript/three.js WebGPURenderer + TSL architecture, required flagged WebGL2 fallback, deterministic streamed world, or existing render-bundle and visual acceptance contracts. The upstream camera style and bounded scenes are not an open-world architecture.
 - Proposed follow-up, not an accepted implementation milestone: when W1/W2 or the player-controller work is scheduled, derive an original bounded test scene and repeatable walk; use existing visual review and telemetry, compare both backends, and collect phone frame intervals, streaming stalls, quality and sustained thermal evidence before claiming the 60 FPS target is met. No change to existing priorities is implied.
 
+## Tornado (three.js) — severe weather and vegetation reference
+
+- Repository: https://github.com/crossps/tornado-3js (README and LICENSE reviewed 2026-12-10; README blob `f805b3df09d53104a8ab6a26e878c935f9089d6f`).
+- Licence: MIT, copyright 2026 crossps; vendored three.js r180 also MIT. Reuse is permissible subject to preserving applicable notices, checking individual file provenance and normal project review. This entry imports nothing.
+- What it is: a scripted 42-second, 1080p60 silent film rendered from code with three.js WebGL2; the frame-indexed timeline is reproducible, not a freely simulated streaming world. The volume shader represents sky, supercell and funnel; offline Python tools generate noise and precompute debris motion.
+
+| Upstream approach (README-level evidence) | WORLD UNBOUND research candidate |
+| --- | --- |
+| `web/volume.js`, `tools/gen_noise.py`: ray-marched weather volume and tiled 3D noise | W1/W2: compare reduced-resolution cloud/fog volumes and precomputed noise with existing Hillaire sky and lighting; profile before adopting ray marching |
+| `tools/timeline.py`, `web/clock.js`: shared deterministic clock and wind | Drive cloud, precipitation and vegetation response from the existing environment clock and wind field; keep deterministic state and separate render interpolation |
+| `web/wheat.js`: 95,000 instanced wheat/grass tufts reacting to wind | G2 vegetation research: compare batching, distance tiers, deformation and motion coherence against the current rooted turf baseline; wheat geometry is not a Hellesylt grass reference |
+| `web/particles.js`, `web/bolts.js`: rain, hail, airborne material and lightning | W1/W2: bounded precipitation and lightning experiments; use accessibility-safe flash limits and validate night exposure |
+| `tools/sim_debris.py`, `web/debris.js`: 1,275 pieces simulated offline at 30 Hz and played back | Optional later scripted environmental events; not evidence of runtime interactive destruction or a physics engine |
+| Frame-indexed reproduction, still sheets and flash scanning | Existing fixed-camera visual review plus repeatable fly-through/weather-state captures; add photosensitivity validation where lightning is introduced |
+
+### Constraints and validation
+
+- Upstream uses WebGL2 and three.js r180, whereas this project keeps WebGPURenderer/TSL with a flagged WebGL2 fallback. Do not copy GLSL architecture wholesale, replace the physical sky, or import upstream vendor bundles.
+- The 1080p60 film format is not a real-time performance guarantee. The README reports offline four-sample 1080p frame rendering at 0.7–1.5 s per frame on an RTX 4060 laptop. No mobile real-time measurement is reported. Do not use the 95,000 instances as an acceptance target without accounting for geometry, shading, resolution and platform.
+- Proposed follow-up when weather work is scheduled: isolate one effect at a time; compare identical weather seeds and fixed cameras with baseline, then collect both backend results and POCO F8 Ultra frame intervals, visual quality, memory and sustained thermal data. Keep the existing 60 FPS acceptance gate; degrade costly effects by measured budget rather than by device name alone.
+- A cinematic tornado crossing a farm does not establish tornado climatology for Hellesylt. Severe-weather frequency and inclusion require separate geographic/gameplay justification. Prioritise transferable clouds, wind and rain before adding a tornado event.
+- README and licence reviewed only; source implementation, generated assets, demos, flash scanner and performance have not been independently tested. No runtime, dependency, governance or roadmap change.
