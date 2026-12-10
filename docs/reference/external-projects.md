@@ -39,3 +39,29 @@ Looked at 2026-11-17 from page source and marketing text only (not run; no perfo
 - [takustaqu/atmosphere](https://github.com/takustaqu/atmosphere) (MIT). Procedural sky in one WebGL1 fragment shader (raw GLSL, no three.js dependency): the ten cloud genera reduced to four forms at three altitudes, cumulonimbus optionally ray-marched as a volume, value noise baked to a small tiling texture, clouds rendered at a fraction of resolution (`cloudScale`), an experimental keyframed sky cache, screen-space crepuscular rays, precipitation and optics. Desktop timings only (M2 Max 5.3 ms at 1080p); no mobile data.
 - Relevant: the genus-to-form-and-altitude reduction, reduced-resolution clouds, the baked tiling noise (as in our G1.4.1 noise texture), crepuscular rays.
 - Differs: its sky colour is hand-tuned and a function of elevation, not physical; ours is Hillaire (ADR-0002) and must stay the light source for clouds. Read from the README only; `src/` not reviewed yet.
+
+## LANDFORM (terrain and environment authoring reference)
+
+- Website: https://landform.ildar.space/
+- Added at the owner's request on 2026-12-10. Status: reference / candidate offline authoring tool only; not an adopted dependency or approved asset source.
+- Intended use: investigate real-world terrain reconstruction, land cover and vegetation placement, waterways and drainage, built features, sunlight and wind as inputs or references for environment authoring. GeoTIFF (georeferenced raster) is a candidate interchange format to evaluate; actual export options, coverage, resolution, pricing and terms need confirmation. The website could not be retrieved during this review.
+- Licence: unverified. Do not download into the repository, redistribute, ship, or use generated assets in a release until the service terms and upstream dataset rights (including attribution, derivatives and redistribution) are documented and compatible with the intended use. Payment or a free export alone does not establish these rights.
+
+### What is relevant to WORLD UNBOUND
+
+| Candidate use | Integration boundary |
+| --- | --- |
+| Terrain height and landform reference | Evaluate offline against the existing Hellesylt Kartverket DTM 1 m baseline; never replace it without evidence and review. |
+| Land cover and vegetation | Reference for G2 biome and deterministic placement rules, not a direct replacement for the approved grass carpet. |
+| Hydrology and built features | Candidate offline masks and layout references; do not assume simulated water or building geometry is survey-grade. |
+| Sunlight and wind | Compare with the existing environment system; preserve the runtime's own lighting and weather contracts. |
+
+### Evaluation before adoption
+
+1. Confirm official terms, source datasets, export formats, price and coverage; distinguish measured elevation resolution from interpolated or inferred detail.
+2. With rights cleared, evaluate a small representative Hellesylt sample offline. Record source, date, coordinate reference system, vertical datum, units, nodata, grid spacing, processing versions and attribution.
+3. Compare elevation error, slope, coast and seams against the current DTM; check orientation and scale, and document whether inferred detail helps rather than introduces artefacts.
+4. If useful, propose a separate deterministic build-time conversion into the existing height-tile pipeline (ADR-0003), with asset manifests, hashes and reproducible inputs. No live service calls, API keys or new runtime dependencies.
+5. Require the existing visual review and performance gates on WebGPU and the flagged WebGL2 fallback before accepting any imported assets. Retain the existing terrain as the rollback baseline.
+
+No data, code, assets or paid services were acquired for this reference entry.
