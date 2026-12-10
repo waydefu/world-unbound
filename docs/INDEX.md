@@ -27,6 +27,7 @@ Where everything is. Read the protected [AGENTS.md](../AGENTS.md) before acting;
 | [spikes/terrain-erosion.md](spikes/terrain-erosion.md) | Erosion prototype findings; why the bake was deferred |
 | [reference/engine-research-v1.1.md](reference/engine-research-v1.1.md) | Engine architecture research and technical decisions v1.1 (owner's source document; research proposal) |
 | [reference/external-projects.md](reference/external-projects.md) | External reference projects (Abyssal Garden: blind visual critic, fly-through benchmark, adaptive quality) |
+| [reference/jolteon-research.md](reference/jolteon-research.md) | Jolteon source study: compact visual audits, offline rendering and benchmark limits |
 | [reference/game-spec-v1.md](reference/game-spec-v1.md) | Game specification v1.0 (owner's source document) |
 | [reference/aegis-v2.md](reference/aegis-v2.md) | AEGIS ∞ v2.0 governance specification (owner's source document) |
 | [process/visual-review.md](process/visual-review.md) | Blind visual critic step for every visual PR (`wu-critic` subagent) |
