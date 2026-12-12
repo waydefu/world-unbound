@@ -18,7 +18,7 @@ it.skipIf(!executablePath)('renders the offline avian rig with depth, then handl
     args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader'],
   });
   try {
-    const page = await browser.newPage({ viewport: { width: 940, height: 680 }, reducedMotion: 'reduce' });
+    const page = await browser.newPage({ viewport: { width: 780, height: 600 }, reducedMotion: 'reduce' });
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => {
@@ -30,14 +30,16 @@ it.skipIf(!executablePath)('renders the offline avian rig with depth, then handl
 
     // Read synchronously before the browser discards the WebGL drawing buffer.
     const silhouettes = new Set<number>();
-    for (const mode of ['glide', 'flap', 'bank', 'dive']) {
-      await page.locator(`[data-mode="${mode}"]`).click();
-      const sample = await page.evaluate(() => {
-        const surface = document.querySelector<HTMLCanvasElement>('#surface');
-        const gl = surface?.getContext('webgl2');
-        if (!surface || !gl) throw Error('Missing WebGL surface');
-        const { width, height } = surface;
-        const pixels = new Uint8Array(width * height * 4);
+    const samples = await page.evaluate(() => {
+      const surface = document.querySelector<HTMLCanvasElement>('#surface');
+      const gl = surface?.getContext('webgl2');
+      if (!surface || !gl) throw Error('Missing WebGL surface');
+      const { width, height } = surface;
+      const pixels = new Uint8Array(width * height * 4);
+      return ['glide', 'flap', 'bank', 'dive'].map((mode) => {
+        const button = document.querySelector<HTMLButtonElement>(`[data-mode="${mode}"]`);
+        if (!button || button.disabled) throw Error(`Missing flight control: ${mode}`);
+        button.click();
         Reflect.get(window, 'render')(0.55);
         gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
         let covered = 0;
@@ -50,6 +52,8 @@ it.skipIf(!executablePath)('renders the offline avian rig with depth, then handl
         }
         return { covered, clipped, error: gl.getError(), depth: gl.getContextAttributes()?.depth };
       });
+    });
+    for (const sample of samples) {
       expect(sample.error).toBe(0);
       expect(sample.depth).toBe(true);
       expect(sample.covered).toBeGreaterThan(100);
