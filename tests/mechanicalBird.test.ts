@@ -1,12 +1,16 @@
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { statSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
 
 // Use Playwright's installed Chromium or the GitHub Ubuntu runner's system Chrome.
-const executablePath = [chromium.executablePath(), '/usr/bin/google-chrome'].find((file) => existsSync(file));
-const preview = pathToFileURL(resolve('docs/research/mechanical-bird.html')).href;
+const executablePath = [chromium.executablePath(), '/usr/bin/google-chrome'].find((file) => {
+  try {
+    return statSync(file).size > 0;
+  } catch {
+    return false;
+  }
+});
+const preview = new URL('../docs/research/mechanical-bird.html', import.meta.url).href;
 
 it.skipIf(!executablePath)('renders the offline avian rig with depth, then handles a lost context', async () => {
   const browser = await chromium.launch({
