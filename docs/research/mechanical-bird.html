@@ -2016,7 +2016,11 @@ function createDepthRenderer(gl){
     gl.bufferData(gl.ARRAY_BUFFER,positions.byteLength,gl.DYNAMIC_DRAW);
     gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
   }
-  return (parts,eye,right,up,pixels,midX,midY)=>{
+  // Orbit and zoom while paused only change camera uniforms.
+  let poseTime,poseTransition;
+  function upload(parts,t){
+    poseTime=t;
+    poseTransition=transition;
     for(const part of parts)part.mesh=layouts.get(part.model)||layout(part.model);
     if(!positions)prepare(parts);
     let offset=0;
@@ -2030,9 +2034,11 @@ function createDepthRenderer(gl){
       }
       offset+=mesh.vertices.length/2;
     }
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,positions);
+  }
+  function draw(eye,right,up,pixels,midX,midY){
     gl.viewport(0,0,width,height);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-    gl.bufferSubData(gl.ARRAY_BUFFER,0,positions);
     gl.uniform3fv(eyeLoc,eye);gl.uniform3fv(rightLoc,right);gl.uniform3fv(upLoc,up);
     gl.uniform4f(frameLoc,2*pixels/width,2*pixels/height,2*midX/width-1,1-2*midY/height);
     gl.enable(gl.POLYGON_OFFSET_FILL);
@@ -2040,7 +2046,8 @@ function createDepthRenderer(gl){
     gl.drawElements(gl.TRIANGLES,triangles,gl.UNSIGNED_INT,0);
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.drawElements(gl.LINES,segments,gl.UNSIGNED_INT,triangles*4);
-  };
+  }
+  return {upload,draw,hasPose:t=>poseTime===t&&poseTransition===transition};
 }
 let depthRenderer=null,backgroundDirty=true;
 function configureSurface(){
@@ -2096,6 +2103,10 @@ function render(t) {
   const {flap,dive,bank:steer,recovery,cup}=flight;
   const readout=cup>.29&&cup>recovery?"CUP":recovery>.15?"PULLOUT":labels[mode];
   if(modeLabel.textContent!==readout)modeLabel.textContent=readout;
+  if(depthRenderer?.hasPose(t)){
+    depthRenderer.draw(eye,right,up,pixels,midX,midY);
+    return;
+  }
   const phase=wingPhase(t);
   const delayedLift=wingStroke(phase-.12)[0];
   const liftChange=(wingStroke(phase-.11)[0]-wingStroke(phase-.17)[0])*flap;
@@ -2111,7 +2122,8 @@ function render(t) {
   for(const side of [-1,1])drawWing(collect,global,orient,phase,flight,side);
   drawTail(collect,global,orient,flight,phase);
   if(depthRenderer){
-    depthRenderer(parts,eye,right,up,pixels,midX,midY);
+    depthRenderer.upload(parts,t);
+    depthRenderer.draw(eye,right,up,pixels,midX,midY);
     return;
   }
   // Offline Canvas fallback uses the same rig, but only approximate depth sorting.
@@ -2158,7 +2170,7 @@ function tick(time) {
   lastTime=time;
   if(!paused&&!boot)clock+=dt*Number(speed.value);
   advanceBoot(dt);
-  const motion=1-Math.exp(-17*dt);
+  const motion=reducedMotion.matches?1:1-Math.exp(-17*dt);
   for(const k of Object.keys(target)){
     if(Math.abs(target[k]-viewState[k])>.0001){
       viewState[k]=mix(viewState[k],target[k],motion);
@@ -2185,7 +2197,7 @@ slider.addEventListener("input",()=>{
   const cycle=seekEnd?Math.round(clock/seconds)-1:Math.floor(clock/seconds);
   seekEnd=Number(slider.value)===1000;
   clock=(cycle+Number(slider.value)/1000)*seconds;
-  transition.at=clock-transition.duration;
+  transition={...transition,at:clock-transition.duration};
   revealAt=-9;
   dirty=true;
 });
@@ -2248,7 +2260,8 @@ canvas.addEventListener("keydown",e=>{
   else return;
   dirty=true;e.preventDefault();
 });
-if(matchMedia("(prefers-reduced-motion: reduce)").matches)togglePause();
+const reducedMotion=matchMedia("(prefers-reduced-motion: reduce)");
+if(reducedMotion.matches)togglePause();
 new ResizeObserver(resize).observe(canvas);
 resize();
 requestAnimationFrame(tick);
