@@ -2092,7 +2092,7 @@ function render(t) {
   const right=P(Math.cos(yaw),0,-Math.sin(yaw)),up=cross(eye,right),camera=mul(eye,19);
   // Frame a whole stroke. Following the instantaneous tips would pump the camera.
   const flight=flightPose(t);
-  const wide=smooth(0,.88,Math.max(flight.flap,Math.abs(flight.bank),flight.recovery));
+  const wide=smooth(0,.88,Math.max(flight.flap+Math.abs(flight.bank),flight.recovery));
   const side=smooth(.85,1,Math.abs(eye[0]));
   const span=mix(.064,.111,side);
   const rise=mix(.120+.049*side,.072,wide);
