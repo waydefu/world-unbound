@@ -2,6 +2,21 @@ import { statSync } from 'node:fs';
 import { chromium } from 'playwright';
 import { expect, it } from 'vitest';
 
+// Global bindings of the standalone classic script, accessed only inside page.evaluate.
+type Point = [number, number, number];
+type Mesh = { faces: { points: Point[]; center: Point }[] };
+declare const wings: { arm: Mesh; hand: Mesh; primaries: { model: Mesh; length: number }[] };
+declare const levelFlight: Record<string, number>;
+declare function wingStroke(phase: number): unknown;
+declare function drawWing(
+  submit: (model: Mesh, place: (point: Point) => Point) => void,
+  position: (point: Point) => Point,
+  normal: (point: Point) => Point,
+  stroke: unknown,
+  flight: Record<string, number>,
+  side: number,
+): void;
+
 // Use Playwright's installed Chromium or the GitHub Ubuntu runner's system Chrome.
 const executablePath = [chromium.executablePath(), '/usr/bin/google-chrome'].find((file) => {
   try {
@@ -61,8 +76,51 @@ it.skipIf(!executablePath)('renders the offline avian rig with depth, then handl
       silhouettes.add(sample.covered);
     }
     expect(silhouettes.size).toBe(4);
+    // Follow the real outer feather end cap in body space, including twist and bend.
+    const track = await page.evaluate(() => {
+      const primary = wings.primaries[0];
+      const cap = primary.model.faces.find((face) =>
+        face.points.length === 8 && face.center[0] > 0.95 * primary.length,
+      );
+      if (!cap) throw Error('Missing outer primary tip');
+      const flight = { ...levelFlight, flap: 1, tailOpen: 0.57 };
+      const identity = (p: Point) => p;
+      const sample = (phase: number, side: number) => {
+        let elbow = Number.NaN;
+        let wrist = Number.NaN;
+        let tip: Point = [Number.NaN, Number.NaN, Number.NaN];
+        drawWing((mesh, place) => {
+          if (mesh === wings.arm) elbow = place([0, 0, 0])[1];
+          if (mesh === wings.hand) wrist = place([0, 0, 0])[1];
+          if (mesh === primary.model) tip = place(cap.center);
+        }, identity, identity, wingStroke(phase), flight, side);
+        return [elbow, wrist, tip[1], side * tip[0], tip[2]];
+      };
+      return Array.from({ length: 101 }, (_, i) => [sample(i / 100, 1), sample(i / 100, -1)]);
+    });
+    for (const [right, left] of track) {
+      expect(right.every(Number.isFinite)).toBe(true);
+      expect(right).toEqual(left);
+    }
+    expect(track[0]).toEqual(track[100]);
+    const peak = (channel: number) => {
+      const heights = track.map(([right]) => right[channel]);
+      return heights.indexOf(Math.max(...heights));
+    };
+    expect(peak(1)).toBeGreaterThan(peak(0));
+    expect(peak(2) - peak(0)).toBeGreaterThanOrEqual(5);
+    expect(peak(2) - peak(0)).toBeLessThanOrEqual(15);
+    // At comparable vertical positions the returning wing folds and trails aft.
+    const down = track[32][0];
+    const up = track[78][0];
+    expect(Math.abs(down[2] - up[2])).toBeLessThan(0.2);
+    expect(up[3]).toBeLessThan(0.75 * down[3]);
+    expect(up[4]).toBeLessThan(down[4]);
+
+    await page.locator('[data-mode="flap"]').click();
     await page.locator('#phase').fill('750');
     await page.waitForFunction(() => document.querySelector('#progress')?.textContent === '75%');
+    expect(await page.locator('#mode-label').textContent()).toBe('收翼上拍');
     await page.locator('#view').press('=');
     await page.waitForFunction(() => document.querySelector('#zoom')?.textContent !== '100%');
     await page.locator('#reset').click();

@@ -516,53 +516,79 @@ function wingPivot(radius,top){
   return pivot;
 }
 
-// Periodic flight poses, sampled with time-aware Hermite interpolation.
-// phase, shoulder elevation/sweep, elbow flex, wrist flex, wrist pitch.
+// One coordinated cycle. Local +z points forward. A positive span rotation
+// sweeps back, so folding the elbow must counter the shoulder and wrist.
+// phase, upper arm elevation, sweep, fold, wrist bend, pitch, load cue
 const strokeKeys=[
-  [0,.735,.025,.150,.105,-.145],[.13,.414,-.085,.034,.026,-.169],
-  [.30,-.254,-.100,.053,.059,-.070],[.43,-.606,.005,.134,.179,.111],
-  [.54,-.464,.100,.383,.400,.261],[.70,.167,.126,.649,.680,.363],
-  [.85,.620,.073,.535,.523,.225],[1,.735,.025,.150,.105,-.145],
+  [0,   .805, .090,.20,-.245, .040,-.43],
+  [.10, .681, .006,.04, .130,-.123, .35],
+  [.23, .187,-.114,.00, .256,-.206,1.00],
+  [.36,-.319,-.112,.02, .207,-.151, .81],
+  [.48,-.525,-.045,.17, .106,-.052, .24],
+  [.57,-.422, .017,.51,-.202, .195,-.46],
+  [.70, .016, .081,.94,-.565, .394,-.94],
+  [.79, .382, .128,1.0,-.683, .445,-1.0],
+  [.90, .705, .124,.63,-.586, .315,-.81],
+  [1,   .805, .090,.20,-.245, .040,-.43],
 ];
-const wingPhase=t=>t*8.6/(2*pi)+.25;
-const wingBeatCycle=t=>Math.floor(wingPhase(t)-.30);
+const period=2*pi/8.6;
+const wingPhase=t=>t/period;
+const wingBeatCycle=t=>Math.floor(wingPhase(t)-.18);
+function beatLabel(phase){
+  const t=phase-Math.floor(phase);
+  if(t<.10)return "上緣換向";
+  if(t<.48)return "展翼下拍";
+  if(t<.57)return "折腕換向";
+  return t<.79?"收翼上拍":"伸翼回頂";
+}
+
+// Periodic slope-limited Hermite tangents. No overshoot at a reversal.
+const strokeSlopes=strokeKeys.slice(0,-1).map((row,i)=>{
+  const n=strokeKeys.length-1;
+  const a=strokeKeys[(i+n-1)%n],b=strokeKeys[i+1];
+  return row.map((v,k)=>{
+    const last=(v-a[k])/(row[0]-a[0]+(i===0?1:0));
+    const next=(b[k]-v)/(b[0]-row[0]);
+    return last*next>0?2*last*next/(last+next):0;
+  });
+});
 function wingStroke(phase){
   const t=phase-Math.floor(phase);
-  const n=strokeKeys.length;
-  const i=strokeKeys.findIndex((row,index)=>index>0&&row[0]>t)-1;
-  const a=strokeKeys[i],b=strokeKeys[i+1];
-  const prior=i===0?strokeKeys[n-2]:strokeKeys[i-1];
-  const next=i===n-2?strokeKeys[1]:strokeKeys[i+2];
-  const span=b[0]-a[0],u=(t-a[0])/span,u2=u*u,u3=u2*u;
-  const pa=prior[0]-(i===0?1:0),nb=next[0]+(i===n-2?1:0);
-  return a.slice(1).map((v,j)=>{
-    const k=j+1,ma=span*(b[k]-prior[k])/(b[0]-pa),mb=span*(next[k]-a[k])/(nb-a[0]);
-    return (2*u3-3*u2+1)*v+(u3-2*u2+u)*ma+(-2*u3+3*u2)*b[k]+(u3-u2)*mb;
-  });
+  let i=0;
+  while(i<strokeKeys.length-2&&strokeKeys[i+1][0]<=t)i++;
+  const a=strokeKeys[i],b=strokeKeys[i+1],span=b[0]-a[0];
+  const u=(t-a[0])/span,v=1-u;
+  const ma=strokeSlopes[i],mb=strokeSlopes[(i+1)%strokeSlopes.length];
+  function channel(k){
+    return mix(a[k],b[k],u*u*(3-2*u))+span*u*v*(v*ma[k]-u*mb[k]);
+  }
+  return {lift:channel(1),sweep:channel(2),fold:channel(3),bend:channel(4),
+    pitch:channel(5),load:channel(6)};
 }
-function wingPose(phase,{flap,dive,bank,recovery,cup=0,trim=0},side){
-  const [lift,sweep]=wingStroke(phase);
-  const elbowLag=wingStroke(phase-.038),handLag=wingStroke(phase-.082);
+function wingPose(stroke,{flap,dive,bank,recovery,cup=0,trim=0},side){
+  const {lift,sweep,pitch}=stroke;
+  const fold=stroke.fold*flap,bend=stroke.bend*flap;
   const asymmetry=side*bank;
   const shoulderTuck=clamp(smooth(.03,.94,dive)*(1-.91*recovery)-.48*cup,0,1);
   const elbowTuck=clamp(smooth(.10,.94,dive)*(1-.95*recovery)-.34*cup,0,1);
   const handTuck=clamp(smooth(.21,.97,dive)*(1-.88*recovery)-.14*cup,0,1);
   const open=1-smooth(.13,.69,dive);
-  const load=(wingStroke(phase-.057)[0]-lift)*flap;
+  const load=.31*stroke.load*flap;
   const elbowFold=2.61*elbowTuck;
-  const handFlex=mix(.047,handLag[3],flap)+.49*handTuck+.18*recovery-.130*asymmetry;
+  // Elbow counters the shoulder sweep. The wrist folds back while the
+  // primaries trail the change of direction, then uncurls before the crest.
+  const handFlex=.047+.57*fold+.49*handTuck+.18*recovery-.130*asymmetry;
   return {
     elevation:mix(.061+.025*trim,lift,flap)-.204*shoulderTuck+.126*cup-.064*recovery+.145*asymmetry,
-    sweep:mix(.058,sweep,flap)+.160*open+1.165*shoulderTuck+.233*recovery-.115*asymmetry,
-    elbow:mix(.041,elbowLag[2],flap)-.455*open-elbowFold-.161*recovery-.123*asymmetry,
-    elbowRoll:-.025+.13*load+.23*(elbowLag[0]-lift)*flap+.112*elbowTuck+.102*cup,
-    wrist:handFlex,
-    wristSweep:.33*handFlex+.335*open+.957*elbowFold,
-    wristBend:.047-.65*load-.225*handTuck-.20*cup-.08*handLag[3]*flap+.24*(handLag[0]-elbowLag[0])*flap+.023*trim*(1-flap),
-    pitch:mix(-.039,handLag[4],flap)+.09*handTuck+.78*cup-.19*recovery+.074*asymmetry,
+    sweep:mix(.058,sweep,flap)+.160*open+.51*fold+1.165*shoulderTuck+.233*recovery-.115*asymmetry,
+    elbow:.041-.86*fold-.455*open-elbowFold-.161*recovery-.123*asymmetry,
+    elbowRoll:-.025+.24*bend+.20*load-.085*fold+.112*elbowTuck+.102*cup,
+    wristSweep:.33*handFlex+.335*open+.66*fold+.957*elbowFold,
+    wristBend:.047+bend-.225*handTuck-.20*cup+.023*trim*(1-flap),
+    pitch:mix(-.039,pitch,flap)+.09*handTuck+.78*cup-.19*recovery+.074*asymmetry,
     load:load*1.10-.100*recovery,
-    flex:clamp(mix(.045,handLag[3]*.86,flap)+.84*handTuck+.24*cup-.14*recovery-.08*asymmetry,0,1),
-    tuck:handTuck,
+    flex:clamp(.045+.52*fold+.84*handTuck+.24*cup-.14*recovery-.08*asymmetry,0,1),
+    fold,tuck:handTuck,
     elbowTuck,shoulderTuck,cup,
   };
 }
@@ -656,18 +682,19 @@ function joinWingPanels(submit,aPose,bPose,socket,width,depth,reach,side) {
 }
 function wingFeatherPose(node,wing){
   const u=node.station,{tuck,elbowTuck,shoulderTuck,cup}=wing;
+  // Close the elbow gap by fanning shoulder and forearm rows toward each other.
   const follow=node.kind==="shortCovert"?.57:1;
   const flex=wing.flex*follow,load=wing.load*follow;
   switch(node.row){
     case "primary": return {
       fan:(.092+.375*(1-u)**1.25)*flex-.138*(1-u)**1.6*(1-flex)-(.29+.73*u)*tuck,
-      lift:(.047*(1-u)-.025)*tuck-.081*load*(1-.58*u)-.080*cup*(1-u)**2,
-      roll:-.050*flex+(1-u)*(.115*tuck-.19*load+.141*cup),
+      lift:(.047*(1-u)-.025)*tuck+.048*load*(1-.58*u)-.080*cup*(1-u)**2,
+      roll:-.050*flex+(1-u)*(.115*tuck-.19*load+.141*cup)+.16*wing.fold*(1-u),
       bend:(.092*(1-u)**2)*(1-flex)+load*(.149+.194*(1-u)),
-      twist:load*(.145+.165*(1-u))+(.103*tuck+.095*cup)*(1-u),
+      twist:-load*(.19+.25*(1-u))+(.103*tuck+.095*cup)*(1-u),
     };
     case "secondary": return {
-      fan:(.029+.128*(1-u)**1.55)*flex+(1.69+.21*u)*elbowTuck,
+      fan:(.029+.128*(1-u)**1.55)*flex+(1.69+.21*u)*elbowTuck+(.75-.29*u)*wing.fold,
       lift:(.047-.090*u)*tuck-.049*load,
       roll:(.034-.059*u)*flex-.104*load,
       bend:load*(.098+.056*u),twist:.105*load+.034*tuck*u,
@@ -679,21 +706,21 @@ function wingFeatherPose(node,wing){
       bend:load*(.047+.033*(1-u)),twist:.086*load,
     };
     case "forearmCover": return {
-      fan:(.025+.076*(1-u))*flex+(1.53+.13*u)*elbowTuck,
+      fan:(.025+.076*(1-u))*flex+(1.53+.13*u)*elbowTuck+(.73-.35*u)*wing.fold,
       lift:(.027-.054*u)*tuck-.039*load,
       roll:-.077*load+.022*u*tuck,
       bend:.056*load,twist:.062*load,
     };
     case "shoulderCover": return {
-      fan:(.086-.056*u)*flex-(1.01-.18*u)*shoulderTuck,
+      fan:(.086-.056*u)*flex-(1.01-.18*u)*shoulderTuck-(.43+.28*u)*wing.fold,
       lift:-.06*load+.026*tuck*u+.185*shoulderTuck*u,
       roll:-.063*load-.041*tuck*u,
       bend:.038*load,twist:.052*load,
     };
   }
 }
-function drawWing(submit,global,orient,phase,flight,side){
-  const pose=wingPose(phase+side*.009,flight,side);
+function drawWing(submit,global,orient,stroke,flight,side){
+  const pose=wingPose(stroke,flight,side);
   const feathers=wingFeathers[side];
   const mirror=p=>P(side*p[0],p[1],p[2]);
   const socket=P(side*.49,.064,.21);
@@ -742,9 +769,9 @@ function createTail() {
   }
   return {mount,stem,rectrices};
 }
-function drawTail(submit,global,orient,{tailOpen,bank,dive,cup,recovery,flap},phase){
-  const spread=mix(.009,.157,tailOpen);
-  const beat=wingStroke(phase-.16)[0]*flap;
+function drawTail(submit,global,orient,{tailOpen,bank,dive,cup,recovery,flap},stroke){
+  const spread=mix(.009,.157,tailOpen+flap*(.075*stroke.load-.13*stroke.fold));
+  const beat=flap*(stroke.lift+.24*stroke.load);
   const root=P(0,-.003,-1.405),hinge=P(0,.005,-.039);
   const mount=p=>global(add(p,root));
   const turn=wingAxes(-.056-.085*dive+.27*recovery+.18*cup+.073*beat,.18*bank,-.26*bank);
@@ -782,7 +809,7 @@ const surface=document.getElementById("surface");
 const slider=document.getElementById("phase"),progress=document.getElementById("progress");
 const speed=document.getElementById("speed"),reverse=document.getElementById("reverse");
 const zoomLabel=document.getElementById("zoom");
-const period=2*pi/8.6;
+
 let bankSign=1,seekEnd=false;
 const viewState={...homeView};
 const target={...viewState};
@@ -1024,7 +1051,7 @@ function flightPose(t){
   const cup=opening*smooth(.025,.31,elapsed)*(1-smooth(.33,.75,elapsed));
   const pullout=opening*smooth(.22,.64,elapsed)*(1-smooth(.71,1.46,elapsed));
   const flap=Number(mode==="flap"),bank=mode==="bank"?bankSign:0;
-  const trim=Math.sin(t*8.6/6);
+  const trim=Math.sin(wingPhase(t)*2*pi/6);
   const spread={glide:.92,flap:.57,bank:.77,dive:.035}[mode];
   return {
     flap:mix(origin.flap,flap,settle)*(1-pullout*.92),
@@ -2101,26 +2128,28 @@ function render(t) {
   zoomLabel.textContent=Math.round(100*scale)+"%";
 
   const {flap,dive,bank:steer,recovery,cup}=flight;
-  const readout=cup>.29&&cup>recovery?"CUP":recovery>.15?"PULLOUT":labels[mode];
+  const phase=wingPhase(t);
+  const readout=cup>.29&&cup>recovery?"CUP":recovery>.15?"PULLOUT":
+    mode==="flap"?beatLabel(phase):labels[mode];
   if(modeLabel.textContent!==readout)modeLabel.textContent=readout;
   if(depthRenderer?.hasPose(t)){
     depthRenderer.draw(eye,right,up,pixels,midX,midY);
     return;
   }
-  const phase=wingPhase(t);
-  const delayedLift=wingStroke(phase-.12)[0];
-  const liftChange=(wingStroke(phase-.11)[0]-wingStroke(phase-.17)[0])*flap;
-  const sway=t*8.6/6,drift=1-flap;
+  const stroke=wingStroke(phase);
+  const bodyReaction=stroke.lift+.25*stroke.load;
+  const liftChange=.32*stroke.load*flap;
+  const sway=phase*2*pi/6,drift=1-flap;
   const pitch=.018*drift*Math.sin(sway)-.75*dive+.083*cup+.50*recovery-.073*liftChange;
-  const bank=.026*drift*Math.sin(sway+.44)+.57*steer-.025*flap*Math.sin(phase*2*pi);
-  const offset=P(-.069*steer,.043*drift*Math.sin(2*sway)-.105*delayedLift*flap-.145*dive+.090*recovery,0);
+  const bank=.026*drift*Math.sin(sway+.44)+.57*steer;
+  const offset=P(-.069*steer,.043*drift*Math.sin(2*sway)-.105*bodyReaction*flap-.145*dive+.090*recovery,0);
   const orient=(v)=>ry(rz(rx(v,-pitch),bank),-.15*steer);
   const global=(v)=>add(orient(v),offset);
   const parts=[];
   const collect=(model,place,normal)=>parts.push({model,place,normal});
   collect(body,global,orient);
-  for(const side of [-1,1])drawWing(collect,global,orient,phase,flight,side);
-  drawTail(collect,global,orient,flight,phase);
+  for(const side of [-1,1])drawWing(collect,global,orient,stroke,flight,side);
+  drawTail(collect,global,orient,flight,stroke);
   if(depthRenderer){
     depthRenderer.upload(parts,t);
     depthRenderer.draw(eye,right,up,pixels,midX,midY);
